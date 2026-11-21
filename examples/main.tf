@@ -1,6 +1,6 @@
 terraform {
   required_providers {
-    outageme = { source = "marcioyoshida/outageme" }
+    outageme = { source = "outage-me/outageme" }
   }
 }
 

@@ -1,4 +1,4 @@
-module github.com/marcioyoshida/terraform-provider-outageme
+module github.com/outage-me/terraform-provider-outageme
 
 go 1.27.3
 

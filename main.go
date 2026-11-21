@@ -8,7 +8,7 @@ import (
 	"log"
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
-	"github.com/marcioyoshida/terraform-provider-outageme/internal/provider"
+	"github.com/outage-me/terraform-provider-outageme/internal/provider"
 )
 
 var version = "dev"
@@ -18,7 +18,7 @@ func main() {
 	flag.BoolVar(&debug, "debug", false, "run with support for debuggers like delve")
 	flag.Parse()
 	err := providerserver.Serve(context.Background(), provider.New(version), providerserver.ServeOpts{
-		Address: "registry.terraform.io/marcioyoshida/outageme",
+		Address: "registry.terraform.io/outage-me/outageme",
 		Debug:   debug,
 	})
 	if err != nil {
