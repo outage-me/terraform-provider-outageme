@@ -2,7 +2,7 @@
 
 [![Terraform Registry](https://img.shields.io/badge/terraform%20registry-outage--me%2Foutageme-7B42BC?logo=terraform)](https://registry.terraform.io/providers/outage-me/outageme/latest)
 
-Uptime checks on your own endpoints, run from up to 5 locations, plus alert channels,
+Uptime checks on your own endpoints, run from up to 7 locations, plus alert channels,
 maintenance windows, domain ownership and your public status page, as code
 (ADR 013 M3-2, #225). It is built on the `/v1/monitor` REST API
 (https://outage.me/openapi.json, published while Monitor is on).
@@ -53,7 +53,7 @@ Published from the public repository `outage-me/terraform-provider-outageme`
 (created 2026-10-26 under marcioyoshida, moved to the outage-me org 2026-11-21; GitHub redirects the old URL). Copy this folder there and push a `vX.Y.Z` tag. Its
 `.github/workflows/release.yml` runs GoReleaser and signs the checksums with the release
 key (secrets `GPG_PRIVATE_KEY` and `PASSPHRASE`; public half in `signing-key.asc`,
-fingerprint 9C2648181D863D9B8F7503FEA7F1D3C0A1D0CA16). Latest release: v0.2.0 (2026-11-21), the first with the `outage-me/outageme` address.
+fingerprint 9C2648181D863D9B8F7503FEA7F1D3C0A1D0CA16). Latest release: v0.3.0 (2026-11-22): São Paulo and Oregon as paid opt-in locations (#308). v0.2.0 (2026-11-21) was the first with the `outage-me/outageme` address.
 
 Terraform Registry: published 2026-11-21 as
 [`outage-me/outageme`](https://registry.terraform.io/providers/outage-me/outageme/latest)

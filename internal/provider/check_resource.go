@@ -69,7 +69,7 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 		return schema.ListAttribute{ElementType: types.StringType, Optional: true, Description: desc}
 	}
 	resp.Schema = schema.Schema{
-		Description: "An uptime check on your own endpoint, run from 3-5 locations. Until its domain is verified (outageme_domain), a check is limited to a plain GET on port 80/443 every 5 minutes or slower.",
+		Description: "An uptime check on your own endpoint, run from 3-7 locations. Until its domain is verified (outageme_domain), a check is limited to a plain GET on port 80/443 every 5 minutes or slower.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{Computed: true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
@@ -92,7 +92,7 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"interval":       intC("Minutes between checks: 1, 5 (default) or 15."),
 			"timeout":        intC("Seconds, 1-30 (default 10)."),
 			"locations": schema.ListAttribute{ElementType: types.StringType, Optional: true, Computed: true,
-				Description: "At least 3 of us-east-1, eu-west-2, eu-central-1, ap-south-1, ap-southeast-1."},
+				Description: "At least 3 of us-east-1, eu-west-2, eu-central-1, ap-south-1, ap-southeast-1, plus sa-east-1 and us-west-2 on paid plans."},
 			"tags":         strList("Short labels, for maintenance windows and filters."),
 			"deps":         strList("outage.me provider names this endpoint depends on (shown on incidents)."),
 			"paused":       boolC("Pause the check (closes an open incident quietly)."),
