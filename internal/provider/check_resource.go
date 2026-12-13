@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -79,6 +80,18 @@ type checkModel struct {
 	Stream        types.Bool   `tfsdk:"stream"`
 	MaxTTFTMs     types.Int64  `tfsdk:"max_ttft_ms"`
 	CallsPerMonth types.Int64  `tfsdk:"calls_per_month"`
+	// dns modes (#298)
+	Resolvers     types.Set   `tfsdk:"resolvers"`
+	Authoritative types.Bool  `tfsdk:"authoritative"`
+	DNSSEC        types.Bool  `tfsdk:"dnssec"`
+	SigWarnDays   types.Int64 `tfsdk:"sig_warn_days"`
+	// graphql (#305)
+	Query         types.String `tfsdk:"query"`
+	Variables     jsonValue    `tfsdk:"variables"`
+	OperationName types.String `tfsdk:"operation_name"`
+	AllowMutation types.Bool   `tfsdk:"allow_mutation"`
+	Assert        jsonValue    `tfsdk:"assert"`
+	Operation     types.String `tfsdk:"operation"`
 }
 
 func (r *checkResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -105,18 +118,18 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 		return schema.StringAttribute{Optional: true, Description: desc}
 	}
 	resp.Schema = schema.Schema{
-		Description: "An uptime check on your own endpoint, run from 3-7 locations, a multi-step API check (type api), a signed test event to your webhook receiver (type webhook), an MCP server check (type mcp), an AI model API check (type model), or a heartbeat your own job calls (type heartbeat). Until its domain is verified (outageme_domain), a probed check is limited to a plain GET on port 80/443 every 5 minutes or slower.",
+		Description: "An uptime check on your own endpoint, run from 3-7 locations, a multi-step API check (type api), a GraphQL operation (type graphql), a signed test event to your webhook receiver (type webhook), an MCP server check (type mcp), an AI model API check (type model), or a heartbeat your own job calls (type heartbeat). Until its domain is verified (outageme_domain), a probed check is limited to a plain GET on port 80/443 every 5 minutes or slower.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{Computed: true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 			"type": schema.StringAttribute{Optional: true, Computed: true,
-				Description: "http (default), tcp, dns, api, webhook, mcp, model or heartbeat. Changing to or from heartbeat replaces the check.",
+				Description: "http (default), tcp, dns, api, graphql, webhook, mcp, model or heartbeat. Changing to or from heartbeat replaces the check.",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(heartbeatBoundary,
 					"A heartbeat can't become a probed check or back.", "A heartbeat can't become a probed check or back.")}},
 			"name":           strC("Display name; defaults from the target."),
-			"url":            str("http, webhook and mcp checks: the http(s) URL; model checks with model_provider openai_compatible: the https chat completions endpoint."),
+			"url":            str("http, graphql, webhook and mcp checks: the http(s) URL; model checks with model_provider openai_compatible: the https chat completions endpoint."),
 			"method":         strC("http checks: GET (default), HEAD, POST, PUT or OPTIONS."),
-			"headers":        schema.MapAttribute{ElementType: types.StringType, Optional: true, Sensitive: true, Description: "http, webhook and mcp checks: request headers (verified domains only; webhook: plain values)."},
+			"headers":        schema.MapAttribute{ElementType: types.StringType, Optional: true, Sensitive: true, Description: "http, graphql, webhook and mcp checks: request headers (verified domains only; webhook: plain values; graphql: no Content-Type)."},
 			"body":           str("http checks: request body for POST/PUT."),
 			"expect":         schema.ListAttribute{ElementType: types.Int64Type, Optional: true, Description: "Accepted HTTP statuses; omitted = 200-399."},
 			"keyword":        str("http checks: the page must contain this text."),
@@ -167,10 +180,28 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"max_ttft_ms":          intC("model checks: fail when the first token is slower than this many milliseconds (0 = off)."),
 			"calls_per_month": schema.Int64Attribute{Computed: true, PlanModifiers: []planmodifier.Int64{callsPerMonthPlan{}},
 				Description: "model checks: the calls a month this check makes (interval x locations); each costs you tokens with your provider."},
+			"resolvers": schema.SetAttribute{ElementType: types.StringType, Optional: true,
+				Description: "dns checks: propagation; compare the record across at least 2 of cloudflare, google, quad9 and opendns, asked from each location. Any disagreement fails."},
+			"authoritative": schema.BoolAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{typeBoolPlan{"dns"}},
+				Description: "dns checks: ask each of the zone's name servers directly; unreachable or non-authoritative fails, different answers fail, different SOA serials warn."},
+			"dnssec": schema.BoolAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{typeBoolPlan{"dns"}},
+				Description: "dns checks: validate through Cloudflare and Google; bogus or unsigned fails, a signature near expiry warns."},
+			"sig_warn_days": schema.Int64Attribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.Int64{sigWarnPlan{}},
+				Description: "dns checks with dnssec: warn this many days (1-30, default 7) before a signature expires."},
+			"query": str("graphql checks: the GraphQL document, at most 8 KB, plain (values go in variables, secrets in headers or auth)."),
+			"variables": schema.StringAttribute{Optional: true, CustomType: jsonType{kind: jsonObject},
+				Description: "graphql checks: the variables as a JSON object, written with jsonencode({...}), at most 4 KB, no secrets. Compared by meaning."},
+			"operation_name": str("graphql checks: the operation to run when query has several."),
+			"allow_mutation": schema.BoolAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{typeBoolPlan{"graphql"}},
+				Description: "graphql checks: allow a mutation (it runs every interval, from every location)."},
+			"assert": schema.StringAttribute{Optional: true, CustomType: jsonType{kind: jsonAsserts},
+				Description: "graphql checks: assertions on the response's JSON paths, as in api steps: jsonencode([{ op, path, value }]) (source json only). Compared by meaning."},
+			"operation": schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{operationPlan{}},
+				Description: "graphql checks: the operation that runs, query or mutation."},
 		},
 		Blocks: map[string]schema.Block{
 			"auth": schema.SingleNestedBlock{
-				Description: "http and mcp checks (Team plan, verified domains): authenticate with an org secret (outageme_secret). Holds secret NAMES, never values. Header values and the body may also use {{secret.NAME}}.",
+				Description: "http, graphql and mcp checks (Team plan, verified domains): authenticate with an org secret (outageme_secret). Holds secret NAMES, never values. Header values and the body may also use {{secret.NAME}}.",
 				Attributes: map[string]schema.Attribute{
 					"kind":             authStr("Required: bearer, header, basic, oauth2 or hmac."),
 					"secret":           authStr("Required: the outageme_secret name (token, password, client secret or signing key)."),
@@ -261,6 +292,7 @@ func (r *checkResource) body(ctx context.Context, m *checkModel, resp *diagHolde
 		b["auth"] = a
 	}
 	r.typedBody(ctx, m, b, resp)
+	r.v06Body(ctx, m, b, resp)
 	for k, v := range map[string]types.Bool{"keyword_absent": m.KeywordAbsent, "follow": m.Follow, "paused": m.Paused} {
 		putBool(b, k, v)
 	}
@@ -293,6 +325,7 @@ func withDefault(v types.Int64, d int64) types.Int64 {
 func (r *checkResource) fill(m *checkModel, c map[string]any) {
 	priorCron, priorAuth := m.Cron, m.Auth
 	priorEvent, priorSigning, priorToolCall, priorExpect := m.Event, m.Signing, m.ToolCall, m.Expect
+	priorQuery, priorVariables, priorAssert := m.Query, m.Variables, m.Assert
 	m.ID = jStr(c, "check_id")
 	m.Type, m.Name, m.URL = jStr(c, "type"), jStr(c, "name"), jStr(c, "url")
 	m.Method, m.Body, m.Keyword = jStr(c, "method"), jStr(c, "body"), jStr(c, "keyword")
@@ -337,6 +370,46 @@ func (r *checkResource) fill(m *checkModel, c map[string]any) {
 	// model
 	m.ModelProvider, m.Model, m.Secret = jStr(c, "provider"), jStr(c, "model"), jStr(c, "secret")
 	m.Stream, m.MaxTTFTMs, m.CallsPerMonth = jBoolOpt(c, "stream"), jInt(c, "max_ttft_ms"), jInt(c, "calls_per_month")
+	// dns modes
+	m.Resolvers = resolversFromAPI(c)
+	m.Authoritative, m.DNSSEC = typeBool(c, "authoritative", "dns"), typeBool(c, "dnssec", "dns")
+	m.SigWarnDays = jInt(c, "sig_warn_days")
+	// graphql
+	m.Query = queryFromAPI(c, priorQuery)
+	m.Variables = jsonNull(jsonObject)
+	if fmt.Sprint(c["type"]) == "graphql" {
+		m.Variables = jsonFromAPI(jsonObject, c["variables"], priorVariables)
+	}
+	m.Assert = jsonFromAPI(jsonAsserts, c["assert"], priorAssert)
+	m.OperationName, m.Operation = jStr(c, "operation_name"), jStr(c, "operation")
+	m.AllowMutation = typeBool(c, "allow_mutation", "graphql")
+}
+
+// v06Body adds the dns mode and graphql fields to an API body.
+func (r *checkResource) v06Body(ctx context.Context, m *checkModel, b map[string]any, resp *diagHolder) {
+	putStr(b, "query", m.Query)
+	putStr(b, "operation_name", m.OperationName)
+	for k, v := range map[string]types.Bool{"authoritative": m.Authoritative, "dnssec": m.DNSSEC,
+		"allow_mutation": m.AllowMutation} {
+		putBool(b, k, v)
+	}
+	putInt(b, "sig_warn_days", m.SigWarnDays)
+	if known(m.Resolvers) {
+		var rs []string
+		resp.d.Append(m.Resolvers.ElementsAs(ctx, &rs, false)...)
+		b["resolvers"] = rs
+	}
+	for k, v := range map[string]jsonValue{"variables": m.Variables, "assert": m.Assert} {
+		if !v.known() {
+			continue
+		}
+		raw, err := parseKind(v.kind, v.ValueString())
+		if err != nil {
+			resp.d.AddAttributeError(path.Root(k), "Invalid "+k, err.Error())
+			continue
+		}
+		b[k] = raw
+	}
 }
 
 // typedBody adds the webhook, mcp and model fields to an API body.

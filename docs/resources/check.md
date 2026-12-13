@@ -6,9 +6,9 @@ page_title: "outageme_check"
 
 See the README table and `examples/main.tf`; the schema descriptions are in `terraform providers schema -json`.
 
-`type` is `http` (default), `tcp`, `dns`, `api` (multi-step), `webhook` (a signed test event
-to your receiver), `mcp` (an MCP server), `model` (an AI model API) or `heartbeat`; each has a
-section below. Attributes another type takes are refused at plan time.
+`type` is `http` (default), `tcp`, `dns`, `api` (multi-step), `graphql` (a GraphQL
+operation), `webhook` (a signed test event to your receiver), `mcp` (an MCP server), `model`
+(an AI model API) or `heartbeat`; the newer ones have a section below. Attributes another type takes are refused at plan time.
 
 ## Locations
 
@@ -114,7 +114,83 @@ resource "outageme_check" "login_flow" {
 }
 ```
 
-## Authentication (`auth` block, http and mcp checks)
+## DNS check modes (`type = "dns"`)
+
+A dns check on a verified domain looks up `record` (A, AAAA, CNAME, MX, TXT or NS) for `host`
+and compares it with `answer` if set. Three optional modes report what every server said,
+so an incident shows which one is wrong:
+
+| Attribute | Mode |
+|---|---|
+| `resolvers` | Propagation: the record from at least 2 of `cloudflare`, `google`, `quad9` and `opendns`, asked from each location. Any disagreement is down (a stale NXDOMAIN included); a resolver that doesn't answer is ignored. A/AAAA values may differ by design (CDNs): set `answer` to pin one. |
+| `authoritative = true` | The zone's own name servers, asked directly: unreachable or non-authoritative (lame) is down, different answers are down, different SOA serials only warn. |
+| `dnssec = true` | Validation through Cloudflare and Google: bogus or unsigned is down; a signature that expires within `sig_warn_days` (1 to 30, default 7) warns and stays up. |
+
+`resolvers` is a set: order doesn't matter, and the API's own order never shows as a diff
+(the app's "all resolvers" reads back as the four names). `authoritative` and `dnssec` read
+back as `false` when left out; `sig_warn_days` reads back as 7 with `dnssec` on and
+removing it goes back to 7. It is refused without `dnssec`.
+
+```hcl
+resource "outageme_check" "www_dns" {
+  type          = "dns"
+  host          = "www.acme.com"
+  record        = "A"
+  answer        = "203.0.113.7"
+  resolvers     = ["cloudflare", "google", "quad9", "opendns"]
+  authoritative = true
+  dnssec        = true
+  sig_warn_days = 10
+  depends_on    = [outageme_domain_verification.acme]
+}
+```
+
+## GraphQL checks (`type = "graphql"`)
+
+Team plan; `url` must be on a verified domain. Each run POSTs `{query, variables,
+operationName}` the way your own client does and is down on an `errors` array (partial data
+with errors included; a validation error about a field, argument or type that went away is
+reported as `schema_drift`), an unexpected status (default 200; `expect` to change it), a
+body without `data`, a response slower than `max_ms`, or a failed assertion.
+
+- `query` is the document, at most 8 KB and plain GraphQL: values go in `variables`,
+  secrets in `headers` (`{{secret.NAME}}`) or the `auth` block (as for http checks). It is
+  compared without surrounding whitespace, so a heredoc's final newline is no diff.
+- `variables` is a JSON object written with `jsonencode()`, at most 4 KB, no secrets;
+  compared by meaning.
+- `operation_name` picks the operation when the document has several (required then).
+- A subscription is refused. A mutation needs `allow_mutation = true`: it runs every
+  interval from every location, so use it only for a test record or an idempotent call.
+- `assert` is `jsonencode([...])` of JSON-path assertions, as in api steps (`op`, `path`,
+  `value`; `source` may be left out, it is always `json`), e.g. `$.data.viewer.id exists`.
+- `headers` can't set Content-Type (it is `application/json`).
+- `operation` (read-only) is the operation that runs: `query` or `mutation`.
+
+These are checked at plan time.
+
+```hcl
+resource "outageme_check" "viewer" {
+  type      = "graphql"
+  url       = "https://api.acme.com/graphql"
+  query     = <<-EOT
+    query Viewer($n: Int) {
+      viewer { id items(first: $n) { id } }
+    }
+  EOT
+  variables = jsonencode({ n = 5 })
+  max_ms    = 1500
+  assert = jsonencode([
+    { op = "exists", path = "$.data.viewer.id" },
+  ])
+  auth {
+    kind   = "bearer"
+    secret = outageme_secret.gql_token.name
+  }
+  depends_on = [outageme_domain_verification.acme]
+}
+```
+
+## Authentication (`auth` block, http, graphql and mcp checks)
 
 Team plan, verified domains only. The block names an `outageme_secret`; it never holds a
 value. `kind` and `secret` are required.
@@ -290,5 +366,6 @@ output "claude_calls_per_month" {
 ## Import
 
 `terraform import outageme_check.x <check_id>`. An imported check reads back the API's own
-spelling (lower-case `algo`, sorted `expect`, `assert` with `source = "json"`…), so the first
+spelling (lower-case `algo`, sorted `expect`, `assert` with `source = "json"`, a graphql
+`query` without a heredoc's final newline…), so the first
 plan after an import may show one in-place update that changes nothing on the API.

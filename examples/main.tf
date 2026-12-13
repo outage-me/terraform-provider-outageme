@@ -141,6 +141,39 @@ output "claude_calls_per_month" {
   value = outageme_check.claude.calls_per_month
 }
 
+# DNS: propagation across public resolvers, the zone's own name servers and DNSSEC.
+resource "outageme_check" "www_dns" {
+  type          = "dns"
+  host          = "www.acme.com"
+  record        = "A"
+  answer        = "203.0.113.7"
+  resolvers     = ["cloudflare", "google", "quad9", "opendns"]
+  authoritative = true
+  dnssec        = true
+  depends_on    = [outageme_domain_verification.acme]
+}
+
+# A GraphQL query, with a JSON-path assertion on the response.
+resource "outageme_check" "viewer" {
+  type      = "graphql"
+  url       = "https://api.acme.com/graphql"
+  query     = <<-EOT
+    query Viewer($n: Int) {
+      viewer { id items(first: $n) { id } }
+    }
+  EOT
+  variables = jsonencode({ n = 5 })
+  max_ms    = 1500
+  assert = jsonencode([
+    { op = "exists", path = "$.data.viewer.id" },
+  ])
+  auth {
+    kind   = "bearer"
+    secret = outageme_secret.api_token.name
+  }
+  depends_on = [outageme_domain_verification.acme]
+}
+
 # A heartbeat: the nightly job calls ping_url; alert when it is 15 minutes late.
 resource "outageme_check" "backup" {
   type     = "heartbeat"

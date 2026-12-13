@@ -2,8 +2,8 @@
 
 [![Terraform Registry](https://img.shields.io/badge/terraform%20registry-outage--me%2Foutageme-7B42BC?logo=terraform)](https://registry.terraform.io/providers/outage-me/outageme/latest)
 
-Uptime checks on your own endpoints, run from up to 7 locations, multi-step API checks,
-webhook receiver, MCP server and AI model API checks, heartbeat (cron job) checks and
+Uptime checks on your own endpoints, run from up to 7 locations, DNS propagation,
+name-server and DNSSEC checks, multi-step API and GraphQL checks, webhook receiver, MCP server and AI model API checks, heartbeat (cron job) checks and
 write-only org secrets, plus alert channels,
 maintenance windows, domain ownership and your public status page, as code
 (ADR 013 M3-2, #225). It is built on the `/v1/monitor` REST API
@@ -11,7 +11,7 @@ maintenance windows, domain ownership and your public status page, as code
 
 | Resource | What it manages |
 |---|---|
-| `outageme_check` | An http, tcp, dns, multi-step `api`, `webhook` (signed test event), `mcp` (MCP server), `model` (AI model API) or `heartbeat` check, with its alert rules (`sla`, `channels`, `alert_after`, `realert_min`, `escalate_min`, `escalate_to`); http and mcp checks take an `auth` block |
+| `outageme_check` | An http, tcp, dns (with propagation, authoritative and DNSSEC modes), multi-step `api`, `graphql`, `webhook` (signed test event), `mcp` (MCP server), `model` (AI model API) or `heartbeat` check, with its alert rules (`sla`, `channels`, `alert_after`, `realert_min`, `escalate_min`, `escalate_to`); http, graphql and mcp checks take an `auth` block |
 | `outageme_secret` | A write-only org secret (Team plan) that checks use by name: `auth`, or `{{secret.NAME}}` in headers and bodies |
 | `outageme_channel` | email (an org member), Slack, Teams, signed webhook, PagerDuty, Opsgenie |
 | `outageme_maintenance_window` | One-off (`start`/`end`) or weekly UTC (`days`/`at`/`minutes`) |
@@ -44,9 +44,11 @@ Behaviour worth knowing:
   5 minutes or slower, at most 3; make such checks `depends_on` the verification.
 - Heartbeats: `ping_url` (sensitive) is returned only at creation, so it lives in state.
   Set or change `rotation` to get a new one; the old URL stops at once.
-- `steps` of an api check, a webhook `event` and an mcp `tool_call`'s `arguments` and
-  `assert` are `jsonencode()` strings compared by meaning (key order, whitespace and API
-  defaults never show as a diff).
+- `steps` of an api check, a webhook `event`, an mcp `tool_call`'s `arguments` and
+  `assert`, and a graphql check's `variables` and `assert` are `jsonencode()` strings
+  compared by meaning (key order, whitespace and API defaults never show as a diff).
+- A dns check's `resolvers` is a set (the API's order is no diff). A graphql mutation needs
+  `allow_mutation = true`; subscriptions are refused.
 - A model check's tokens are billed by your provider: `calls_per_month` (read-only) shows
   how many calls it makes. Its provider is `model_provider` (`provider` is a Terraform
   meta-argument).
@@ -67,7 +69,10 @@ Published from the public repository `outage-me/terraform-provider-outageme`
 (created 2026-10-26 under marcioyoshida, moved to the outage-me org 2026-11-21; GitHub redirects the old URL). Copy this folder there and push a `vX.Y.Z` tag. Its
 `.github/workflows/release.yml` runs GoReleaser and signs the checksums with the release
 key (secrets `GPG_PRIVATE_KEY` and `PASSPHRASE`; public half in `signing-key.asc`,
-fingerprint 9C2648181D863D9B8F7503FEA7F1D3C0A1D0CA16). Latest release: v0.5.0 (2026-12-13):
+fingerprint 9C2648181D863D9B8F7503FEA7F1D3C0A1D0CA16). Latest release: v0.6.0 (2026-12-13):
+`outageme_check` dns modes (#298: `resolvers`, `authoritative`, `dnssec`, `sig_warn_days`)
+and type `graphql` (#305: `query`, `variables`, `operation_name`, `allow_mutation`, `assert`,
+`auth`, read-only `operation`). v0.5.0 (2026-12-13):
 `outageme_check` types `webhook` (#304: `event`, `signing` block, `reject_bad_signature`),
 `mcp` (#306: `expect_tools`, `expect_protocol`, `oauth_metadata`, `auth`, `tool_call` block)
 and `model` (#306: `model_provider`, `model`, `secret`, `stream`, `max_ttft_ms`, read-only

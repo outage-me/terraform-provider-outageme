@@ -152,11 +152,14 @@ var onlyFor = map[string][]string{
 	"period": {"heartbeat"}, "cron": {"heartbeat"}, "tz": {"heartbeat"}, "grace": {"heartbeat"},
 	"max_run": {"heartbeat"}, "rotation": {"heartbeat"},
 	"steps": {"api"}, "max_total_ms": {"api"},
-	"auth":  {"http", "mcp"},
+	"auth":  {"http", "mcp", "graphql"},
 	"event": {"webhook"}, "signing": {"webhook"}, "reject_bad_signature": {"webhook"},
 	"expect_tools": {"mcp"}, "expect_protocol": {"mcp"}, "oauth_metadata": {"mcp"}, "tool_call": {"mcp"},
 	"model_provider": {"model"}, "model": {"model"}, "secret": {"model"}, "stream": {"model"},
 	"max_ttft_ms": {"model"},
+	"resolvers":   {"dns"}, "authoritative": {"dns"}, "dnssec": {"dns"}, "sig_warn_days": {"dns"},
+	"query": {"graphql"}, "variables": {"graphql"}, "operation_name": {"graphql"},
+	"allow_mutation": {"graphql"}, "assert": {"graphql"},
 }
 
 // probedOnly: attributes a check type never takes (the API ignores them, so they would
@@ -171,6 +174,8 @@ var probedOnly = map[string][]string{
 		"record", "answer"},
 	"model": {"method", "headers", "body", "expect", "keyword", "keyword_absent", "follow", "host", "port",
 		"banner", "record", "answer"},
+	"graphql": {"method", "body", "keyword", "keyword_absent", "follow", "host", "port", "banner", "record",
+		"answer"},
 }
 
 func (m *checkModel) setInConfig() map[string]bool {
@@ -186,6 +191,9 @@ func (m *checkModel) setInConfig() map[string]bool {
 		"expect_protocol": m.ExpectProtocol, "oauth_metadata": m.OAuthMetadata,
 		"model_provider": m.ModelProvider, "model": m.Model, "secret": m.Secret, "stream": m.Stream,
 		"max_ttft_ms": m.MaxTTFTMs,
+		"resolvers":   m.Resolvers, "authoritative": m.Authoritative, "dnssec": m.DNSSEC,
+		"sig_warn_days": m.SigWarnDays, "query": m.Query, "variables": m.Variables,
+		"operation_name": m.OperationName, "allow_mutation": m.AllowMutation, "assert": m.Assert,
 	} {
 		set[k] = !v.IsNull()
 	}
@@ -252,6 +260,10 @@ func configProblems(m *checkModel) []string {
 		out = append(out, mcpProblems(m)...)
 	case "model":
 		out = append(out, modelProblems(m)...)
+	case "dns":
+		out = append(out, dnsProblems(m)...)
+	case "graphql":
+		out = append(out, graphqlProblems(m)...)
 	}
 	return out
 }

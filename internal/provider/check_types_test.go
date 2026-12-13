@@ -62,6 +62,10 @@ func newCheck() checkModel {
 	m.ModelProvider, m.Model, m.Secret = types.StringNull(), types.StringNull(), types.StringNull()
 	m.MaxTTFTMs, m.CallsPerMonth = types.Int64Null(), types.Int64Unknown()
 	m.Name = types.StringUnknown()
+	m.Resolvers, m.SigWarnDays = types.SetNull(types.StringType), types.Int64Null()
+	m.Authoritative, m.DNSSEC, m.AllowMutation = types.BoolNull(), types.BoolNull(), types.BoolNull()
+	m.Query, m.OperationName, m.Operation = types.StringNull(), types.StringNull(), types.StringUnknown()
+	m.Variables, m.Assert = jsonNull(jsonObject), jsonNull(jsonAsserts)
 	return m
 }
 
