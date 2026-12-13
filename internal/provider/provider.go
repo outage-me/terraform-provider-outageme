@@ -31,7 +31,7 @@ func (p *outagemeProvider) Metadata(_ context.Context, _ provider.MetadataReques
 
 func (p *outagemeProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "outage.me Monitor: uptime checks on your own endpoints from up to 7 locations.",
+		Description: "outage.me Monitor: uptime checks on your own endpoints from up to 7 locations, multi-step API checks, heartbeats and org secrets.",
 		Attributes: map[string]schema.Attribute{
 			"api_key": schema.StringAttribute{
 				Optional: true, Sensitive: true,
@@ -78,6 +78,7 @@ func (p *outagemeProvider) Configure(ctx context.Context, req provider.Configure
 func (p *outagemeProvider) Resources(_ context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
 		NewCheckResource, NewChannelResource, NewWindowResource, NewDomainResource, NewVerificationResource, NewPageResource,
+		NewSecretResource,
 	}
 }
 

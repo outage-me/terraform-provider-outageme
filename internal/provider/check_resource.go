@@ -13,6 +13,11 @@ import (
 
 func NewCheckResource() resource.Resource { return &checkResource{} }
 
+var (
+	_ resource.ResourceWithValidateConfig = &checkResource{}
+	_ resource.ResourceWithImportState    = &checkResource{}
+)
+
 type checkResource struct{ c *Client }
 
 type checkModel struct {
@@ -46,6 +51,18 @@ type checkModel struct {
 	Channels      types.List    `tfsdk:"channels"`
 	EscalateTo    types.List    `tfsdk:"escalate_to"`
 	Verified      types.Bool    `tfsdk:"verified"`
+	// heartbeat (#296)
+	Period   types.Int64  `tfsdk:"period"`
+	Cron     types.String `tfsdk:"cron"`
+	TZ       types.String `tfsdk:"tz"`
+	Grace    types.Int64  `tfsdk:"grace"`
+	MaxRun   types.Int64  `tfsdk:"max_run"`
+	PingURL  types.String `tfsdk:"ping_url"`
+	Rotation types.String `tfsdk:"rotation"`
+	// api (#302) and auth (#303)
+	Steps      stepsValue  `tfsdk:"steps"`
+	MaxTotalMs types.Int64 `tfsdk:"max_total_ms"`
+	Auth       *authModel  `tfsdk:"auth"`
 }
 
 func (r *checkResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -68,12 +85,18 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 	strList := func(desc string) schema.ListAttribute {
 		return schema.ListAttribute{ElementType: types.StringType, Optional: true, Description: desc}
 	}
+	authStr := func(desc string) schema.StringAttribute {
+		return schema.StringAttribute{Optional: true, Description: desc}
+	}
 	resp.Schema = schema.Schema{
-		Description: "An uptime check on your own endpoint, run from 3-7 locations. Until its domain is verified (outageme_domain), a check is limited to a plain GET on port 80/443 every 5 minutes or slower.",
+		Description: "An uptime check on your own endpoint, run from 3-7 locations, a multi-step API check (type api), or a heartbeat your own job calls (type heartbeat). Until its domain is verified (outageme_domain), a probed check is limited to a plain GET on port 80/443 every 5 minutes or slower.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{Computed: true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-			"type":           strC("http (default), tcp or dns."),
+			"type": schema.StringAttribute{Optional: true, Computed: true,
+				Description: "http (default), tcp, dns, api or heartbeat. Changing to or from heartbeat replaces the check.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(heartbeatBoundary,
+					"A heartbeat can't become a probed check or back.", "A heartbeat can't become a probed check or back.")}},
 			"name":           strC("Display name; defaults from the target."),
 			"url":            str("http checks: the http(s) URL."),
 			"method":         strC("http checks: GET (default), HEAD, POST, PUT or OPTIONS."),
@@ -103,7 +126,59 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"channels":     strList("outageme_channel ids to alert."),
 			"escalate_to":  strList("outageme_channel ids to escalate to."),
 			"verified":     schema.BoolAttribute{Computed: true, Description: "Whether a verified domain covers the host."},
+			"period":       schema.Int64Attribute{Optional: true, Description: "heartbeat: seconds between check-ins, 60 to 2678400 (31 days). Or cron."},
+			"cron":         str("heartbeat: a 5-field cron expression (or @daily, @hourly…) instead of period."),
+			"tz":           strC("heartbeat: IANA time zone for cron (default UTC)."),
+			"grace":        intC("heartbeat: seconds late before it is down, 60 to 604800 (default 300)."),
+			"max_run":      intC("heartbeat: seconds from /start to success before it is down (0 = off, default)."),
+			"ping_url": schema.StringAttribute{Computed: true, Sensitive: true,
+				PlanModifiers: []planmodifier.String{pingURLPlan{}},
+				Description:   "heartbeat: the check-in URL your job calls (GET/POST/HEAD; /start and /fail suffixes). The API returns it only at creation and on rotation, so it lives in state only; an imported heartbeat has none until you set rotation."},
+			"rotation": str("heartbeat: the \"new URL\" action. Set or change this to any new value (a date, a counter) and apply: the check gets a new ping_url and the old one stops working at once. Removing it does nothing."),
+			"steps": schema.StringAttribute{Optional: true, CustomType: stepsType{},
+				Description: "api checks (Team plan; every host on a verified domain): the steps as JSON, written with jsonencode([...]): 1 to 10 objects with url and optionally name, method, headers, body, expect, max_ms, follow, auth, schema, assert, extract. Compared by meaning: key order, whitespace and the defaults the API fills in never show as a diff."},
+			"max_total_ms": intC("api checks: limit for all steps together in milliseconds (0 = off, max 40000)."),
 		},
+		Blocks: map[string]schema.Block{
+			"auth": schema.SingleNestedBlock{
+				Description: "http checks (Team plan, verified domains): authenticate with an org secret (outageme_secret). Holds secret NAMES, never values. Header values and the body may also use {{secret.NAME}}.",
+				Attributes: map[string]schema.Attribute{
+					"kind":             authStr("Required: bearer, header, basic, oauth2 or hmac."),
+					"secret":           authStr("Required: the outageme_secret name (token, password, client secret or signing key)."),
+					"header":           authStr("header and hmac: the header to set (hmac default X-Signature)."),
+					"username":         authStr("basic: the user name (may use {{secret.NAME}})."),
+					"token_url":        authStr("oauth2: the https token endpoint (verified domain or a known identity provider)."),
+					"client_id":        authStr("oauth2: the client ID (may use {{secret.NAME}})."),
+					"scope":            authStr("oauth2: optional scope."),
+					"audience":         authStr("oauth2: optional audience."),
+					"client_auth":      authStr("oauth2: post (default) or basic."),
+					"algo":             authStr("hmac: sha256 (default), sha1 or sha512."),
+					"encoding":         authStr("hmac: hex (default) or base64."),
+					"template":         authStr("hmac: the string to sign from {method} {path} {query} {body} {timestamp} {host} (default {timestamp}.{body})."),
+					"prefix":           authStr("hmac: text before the signature, e.g. sha256=."),
+					"timestamp_header": authStr("hmac: also send the timestamp in this header."),
+				},
+			},
+		},
+	}
+}
+
+// heartbeatBoundary: the API refuses to turn a heartbeat into a probed check or back.
+func heartbeatBoundary(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+	if req.StateValue.IsNull() || req.PlanValue.IsUnknown() || req.PlanValue.IsNull() {
+		return
+	}
+	resp.RequiresReplace = (req.StateValue.ValueString() == "heartbeat") != (req.PlanValue.ValueString() == "heartbeat")
+}
+
+func (r *checkResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var m checkModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	for _, p := range configProblems(&m) {
+		resp.Diagnostics.AddError("Invalid check configuration", p)
 	}
 }
 
@@ -114,11 +189,24 @@ func (r *checkResource) Configure(_ context.Context, req resource.ConfigureReque
 func (r *checkResource) body(ctx context.Context, m *checkModel, resp *diagHolder) map[string]any {
 	b := map[string]any{}
 	for k, v := range map[string]types.String{"type": m.Type, "name": m.Name, "url": m.URL, "method": m.Method,
-		"body": m.Body, "keyword": m.Keyword, "host": m.Host, "banner": m.Banner, "record": m.Record, "answer": m.Answer} {
+		"body": m.Body, "keyword": m.Keyword, "host": m.Host, "banner": m.Banner, "record": m.Record, "answer": m.Answer,
+		"cron": m.Cron, "tz": m.TZ} {
 		putStr(b, k, v)
 	}
-	for k, v := range map[string]types.Int64{"max_ms": m.MaxMs, "port": m.Port, "interval": m.Interval, "timeout": m.Timeout} {
+	for k, v := range map[string]types.Int64{"max_ms": m.MaxMs, "port": m.Port, "interval": m.Interval, "timeout": m.Timeout,
+		"period": m.Period, "grace": m.Grace, "max_run": m.MaxRun, "max_total_ms": m.MaxTotalMs} {
 		putInt(b, k, v)
+	}
+	if !m.Steps.IsNull() && !m.Steps.IsUnknown() {
+		steps, err := parseSteps(m.Steps.ValueString())
+		if err != nil {
+			resp.d.AddAttributeError(path.Root("steps"), "Invalid steps", err.Error())
+		} else {
+			b["steps"] = steps
+		}
+	}
+	if a := authBody(m.Auth); a != nil {
+		b["auth"] = a
 	}
 	for k, v := range map[string]types.Bool{"keyword_absent": m.KeywordAbsent, "follow": m.Follow, "paused": m.Paused} {
 		putBool(b, k, v)
@@ -147,7 +235,10 @@ func withDefault(v types.Int64, d int64) types.Int64 {
 	return v
 }
 
+// fill maps an API check onto m, which holds the prior values (plan or state): the API
+// can't return ping_url or rotation, so those are left alone.
 func (r *checkResource) fill(m *checkModel, c map[string]any) {
+	priorCron, priorAuth := m.Cron, m.Auth
 	m.ID = jStr(c, "check_id")
 	m.Type, m.Name, m.URL = jStr(c, "type"), jStr(c, "name"), jStr(c, "url")
 	m.Method, m.Body, m.Keyword = jStr(c, "method"), jStr(c, "body"), jStr(c, "keyword")
@@ -161,6 +252,17 @@ func (r *checkResource) fill(m *checkModel, c map[string]any) {
 	m.RealertMin, m.EscalateMin = withDefault(jInt(c, "realert_min"), 0), withDefault(jInt(c, "escalate_min"), 0)
 	m.Channels, m.EscalateTo = jStrList(c, "channels"), jStrList(c, "escalate_to")
 	m.Verified = jBool(c, "verified")
+	m.Period, m.TZ, m.Grace, m.MaxRun = jInt(c, "period"), jStr(c, "tz"), jInt(c, "grace"), jInt(c, "max_run")
+	m.Cron = jStr(c, "cron")
+	if !priorCron.IsNull() && !priorCron.IsUnknown() && normCron(priorCron.ValueString()) == m.Cron.ValueString() {
+		m.Cron = priorCron // "@daily" is stored as "0 0 * * *"
+	}
+	m.MaxTotalMs = jInt(c, "max_total_ms")
+	m.Steps = stepsNull()
+	if raw, ok := c["steps"].([]any); ok && len(raw) > 0 {
+		m.Steps = stepsValue{StringValue: types.StringValue(canonicalJSON(raw))}
+	}
+	m.Auth = authFromAPI(c["auth"], priorAuth)
 }
 
 type checkEnvelope struct {
@@ -173,13 +275,25 @@ func (r *checkResource) Create(ctx context.Context, req resource.CreateRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	var out checkEnvelope
-	if err := r.c.do(ctx, "POST", "/v1/monitor/checks", r.body(ctx, &m, &diagHolder{&resp.Diagnostics}), &out); err != nil {
+	body := r.body(ctx, &m, &diagHolder{&resp.Diagnostics})
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	chk, ping, err := createCheck(ctx, r.c, body)
+	if chk == nil {
 		resp.Diagnostics.AddError("Creating the check failed", err.Error())
 		return
 	}
-	r.fill(&m, out.Check)
+	r.fill(&m, chk)
+	m.PingURL = types.StringNull()
+	if ping != "" {
+		m.PingURL = types.StringValue(ping)
+	}
+	// saved even on a rotate error, so the check isn't orphaned (it is tainted instead)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+	if err != nil {
+		resp.Diagnostics.AddError("Creating the check failed", err.Error())
+	}
 }
 
 func (r *checkResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -208,12 +322,27 @@ func (r *checkResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	body := r.body(ctx, &m, &diagHolder{&resp.Diagnostics})
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	var out checkEnvelope
-	if err := r.c.do(ctx, "PUT", "/v1/monitor/checks/"+st.ID.ValueString(), r.body(ctx, &m, &diagHolder{&resp.Diagnostics}), &out); err != nil {
+	if err := r.c.do(ctx, "PUT", "/v1/monitor/checks/"+st.ID.ValueString(), body, &out); err != nil {
 		resp.Diagnostics.AddError("Updating the check failed", err.Error())
 		return
 	}
 	r.fill(&m, out.Check)
+	m.PingURL = st.PingURL
+	if rotates(st.Rotation, m.Rotation) {
+		_, ping, err := rotateCheck(ctx, r.c, st.ID.ValueString())
+		if err != nil {
+			m.Rotation = st.Rotation // the old URL still works; the next apply retries
+			resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+			resp.Diagnostics.AddError("Rotating the heartbeat URL failed", err.Error())
+			return
+		}
+		m.PingURL = types.StringValue(ping)
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 

@@ -2,14 +2,16 @@
 
 [![Terraform Registry](https://img.shields.io/badge/terraform%20registry-outage--me%2Foutageme-7B42BC?logo=terraform)](https://registry.terraform.io/providers/outage-me/outageme/latest)
 
-Uptime checks on your own endpoints, run from up to 7 locations, plus alert channels,
+Uptime checks on your own endpoints, run from up to 7 locations, multi-step API checks,
+heartbeat (cron job) checks and write-only org secrets, plus alert channels,
 maintenance windows, domain ownership and your public status page, as code
 (ADR 013 M3-2, #225). It is built on the `/v1/monitor` REST API
 (https://outage.me/openapi.json, published while Monitor is on).
 
 | Resource | What it manages |
 |---|---|
-| `outageme_check` | An http, tcp or dns check, with its alert rules (`sla`, `channels`, `alert_after`, `realert_min`, `escalate_min`, `escalate_to`) |
+| `outageme_check` | An http, tcp, dns, multi-step `api` or `heartbeat` check, with its alert rules (`sla`, `channels`, `alert_after`, `realert_min`, `escalate_min`, `escalate_to`); http checks take an `auth` block |
+| `outageme_secret` | A write-only org secret (Team plan) that checks use by name: `auth`, or `{{secret.NAME}}` in headers and bodies |
 | `outageme_channel` | email (an org member), Slack, Teams, signed webhook, PagerDuty, Opsgenie |
 | `outageme_maintenance_window` | One-off (`start`/`end`) or weekly UTC (`days`/`at`/`minutes`) |
 | `outageme_domain` | A domain to prove; exports `txt_name`/`txt_value` and `file_url`/`file_body` |
@@ -39,6 +41,13 @@ Behaviour worth knowing:
   writing `[]`.
 - Until a domain is verified, checks on it are limited to a plain GET on port 80/443 every
   5 minutes or slower, at most 3; make such checks `depends_on` the verification.
+- Heartbeats: `ping_url` (sensitive) is returned only at creation, so it lives in state.
+  Set or change `rotation` to get a new one; the old URL stops at once.
+- `steps` of an api check is a `jsonencode([...])` string compared by meaning (key order,
+  whitespace and API defaults never show as a diff).
+- Secret values are write-only: Terraform keeps the configured value in state and can't
+  see a change made in the app. Reference `outageme_secret.x.name` from checks so the
+  secret is created first and deleted last.
 
 ## Develop
 
@@ -53,7 +62,9 @@ Published from the public repository `outage-me/terraform-provider-outageme`
 (created 2026-10-26 under marcioyoshida, moved to the outage-me org 2026-11-21; GitHub redirects the old URL). Copy this folder there and push a `vX.Y.Z` tag. Its
 `.github/workflows/release.yml` runs GoReleaser and signs the checksums with the release
 key (secrets `GPG_PRIVATE_KEY` and `PASSPHRASE`; public half in `signing-key.asc`,
-fingerprint 9C2648181D863D9B8F7503FEA7F1D3C0A1D0CA16). Latest release: v0.3.0 (2026-11-22): São Paulo and Oregon as paid opt-in locations (#308). v0.2.0 (2026-11-21) was the first with the `outage-me/outageme` address.
+fingerprint 9C2648181D863D9B8F7503FEA7F1D3C0A1D0CA16). Latest release: v0.4.0 (2026-12-13): heartbeat checks with `ping_url` and
+`rotation` (#296), `outageme_secret` and the http check `auth` block (#303), multi-step
+`api` checks with `steps` and `max_total_ms` (#302). v0.3.0 (2026-11-22): São Paulo and Oregon as paid opt-in locations (#308). v0.2.0 (2026-11-21) was the first with the `outage-me/outageme` address.
 
 Terraform Registry: published 2026-11-21 as
 [`outage-me/outageme`](https://registry.terraform.io/providers/outage-me/outageme/latest)
