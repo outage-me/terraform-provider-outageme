@@ -63,6 +63,22 @@ type checkModel struct {
 	Steps      stepsValue  `tfsdk:"steps"`
 	MaxTotalMs types.Int64 `tfsdk:"max_total_ms"`
 	Auth       *authModel  `tfsdk:"auth"`
+	// webhook (#304)
+	Event              jsonValue     `tfsdk:"event"`
+	Signing            *signingModel `tfsdk:"signing"`
+	RejectBadSignature types.Bool    `tfsdk:"reject_bad_signature"`
+	// mcp (#306)
+	ExpectTools    types.List     `tfsdk:"expect_tools"`
+	ExpectProtocol types.String   `tfsdk:"expect_protocol"`
+	OAuthMetadata  types.Bool     `tfsdk:"oauth_metadata"`
+	ToolCall       *toolCallModel `tfsdk:"tool_call"`
+	// model (#306)
+	ModelProvider types.String `tfsdk:"model_provider"`
+	Model         types.String `tfsdk:"model"`
+	Secret        types.String `tfsdk:"secret"`
+	Stream        types.Bool   `tfsdk:"stream"`
+	MaxTTFTMs     types.Int64  `tfsdk:"max_ttft_ms"`
+	CallsPerMonth types.Int64  `tfsdk:"calls_per_month"`
 }
 
 func (r *checkResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -89,18 +105,18 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 		return schema.StringAttribute{Optional: true, Description: desc}
 	}
 	resp.Schema = schema.Schema{
-		Description: "An uptime check on your own endpoint, run from 3-7 locations, a multi-step API check (type api), or a heartbeat your own job calls (type heartbeat). Until its domain is verified (outageme_domain), a probed check is limited to a plain GET on port 80/443 every 5 minutes or slower.",
+		Description: "An uptime check on your own endpoint, run from 3-7 locations, a multi-step API check (type api), a signed test event to your webhook receiver (type webhook), an MCP server check (type mcp), an AI model API check (type model), or a heartbeat your own job calls (type heartbeat). Until its domain is verified (outageme_domain), a probed check is limited to a plain GET on port 80/443 every 5 minutes or slower.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{Computed: true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 			"type": schema.StringAttribute{Optional: true, Computed: true,
-				Description: "http (default), tcp, dns, api or heartbeat. Changing to or from heartbeat replaces the check.",
+				Description: "http (default), tcp, dns, api, webhook, mcp, model or heartbeat. Changing to or from heartbeat replaces the check.",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(heartbeatBoundary,
 					"A heartbeat can't become a probed check or back.", "A heartbeat can't become a probed check or back.")}},
 			"name":           strC("Display name; defaults from the target."),
-			"url":            str("http checks: the http(s) URL."),
+			"url":            str("http, webhook and mcp checks: the http(s) URL; model checks with model_provider openai_compatible: the https chat completions endpoint."),
 			"method":         strC("http checks: GET (default), HEAD, POST, PUT or OPTIONS."),
-			"headers":        schema.MapAttribute{ElementType: types.StringType, Optional: true, Sensitive: true, Description: "http checks: request headers (verified domains only)."},
+			"headers":        schema.MapAttribute{ElementType: types.StringType, Optional: true, Sensitive: true, Description: "http, webhook and mcp checks: request headers (verified domains only; webhook: plain values)."},
 			"body":           str("http checks: request body for POST/PUT."),
 			"expect":         schema.ListAttribute{ElementType: types.Int64Type, Optional: true, Description: "Accepted HTTP statuses; omitted = 200-399."},
 			"keyword":        str("http checks: the page must contain this text."),
@@ -112,7 +128,7 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"banner":         str("tcp checks: the greeting must contain this text."),
 			"record":         strC("dns checks: A, AAAA, CNAME, MX, TXT or NS."),
 			"answer":         str("dns checks: the expected answer."),
-			"interval":       intC("Minutes between checks: 1, 5 (default) or 15."),
+			"interval":       intC("Minutes between checks: 1, 5 (default) or 15. webhook: 15 only. mcp on an unverified domain: 15. model: 5 or 15 (default)."),
 			"timeout":        intC("Seconds, 1-30 (default 10)."),
 			"locations": schema.ListAttribute{ElementType: types.StringType, Optional: true, Computed: true,
 				Description: "At least 3 of us-east-1, eu-west-2, eu-central-1, ap-south-1, ap-southeast-1, plus sa-east-1 and us-west-2 on paid plans."},
@@ -138,10 +154,23 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"steps": schema.StringAttribute{Optional: true, CustomType: stepsType{},
 				Description: "api checks (Team plan; every host on a verified domain): the steps as JSON, written with jsonencode([...]): 1 to 10 objects with url and optionally name, method, headers, body, expect, max_ms, follow, auth, schema, assert, extract. Compared by meaning: key order, whitespace and the defaults the API fills in never show as a diff."},
 			"max_total_ms": intC("api checks: limit for all steps together in milliseconds (0 = off, max 40000)."),
+			"event": schema.StringAttribute{Optional: true, CustomType: jsonType{kind: jsonObject},
+				Description: "webhook checks: the test event as a JSON object, written with jsonencode({...}), at most 8 KB; omitted = {\"type\":\"outage_me.test\"}. \"outage_me_test\": true is added and the X-OutageMe-Test: 1 header is sent. String values may use {{$timestamp}}, {{$uuid}} and {{$random}}; never a secret. Compared by meaning."},
+			"reject_bad_signature": boolC("webhook checks: also send the event with a wrong signature; the check fails if the receiver accepts it (2xx). Needs a signing scheme."),
+			"expect_tools":         strList("mcp checks: tool names tools/list must include (up to 50)."),
+			"expect_protocol":      str("mcp checks: the exact protocol version the server must answer, e.g. 2025-06-18."),
+			"oauth_metadata":       boolC("mcp checks (verified domains): check the RFC 9728 protected-resource metadata and its authorization server."),
+			"model_provider":       str("model checks: openai, anthropic, gemini or openai_compatible (any /v1/chat/completions on a verified domain, given as url)."),
+			"model":                str("model checks: the model id, e.g. gpt-4o-mini or claude-haiku-4-5."),
+			"secret":               str("model checks: the outageme_secret name holding the provider API key (never the key)."),
+			"stream":               boolC("model checks: stream and record the time to the first token (default true)."),
+			"max_ttft_ms":          intC("model checks: fail when the first token is slower than this many milliseconds (0 = off)."),
+			"calls_per_month": schema.Int64Attribute{Computed: true, PlanModifiers: []planmodifier.Int64{callsPerMonthPlan{}},
+				Description: "model checks: the calls a month this check makes (interval x locations); each costs you tokens with your provider."},
 		},
 		Blocks: map[string]schema.Block{
 			"auth": schema.SingleNestedBlock{
-				Description: "http checks (Team plan, verified domains): authenticate with an org secret (outageme_secret). Holds secret NAMES, never values. Header values and the body may also use {{secret.NAME}}.",
+				Description: "http and mcp checks (Team plan, verified domains): authenticate with an org secret (outageme_secret). Holds secret NAMES, never values. Header values and the body may also use {{secret.NAME}}.",
 				Attributes: map[string]schema.Attribute{
 					"kind":             authStr("Required: bearer, header, basic, oauth2 or hmac."),
 					"secret":           authStr("Required: the outageme_secret name (token, password, client secret or signing key)."),
@@ -157,6 +186,29 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 					"template":         authStr("hmac: the string to sign from {method} {path} {query} {body} {timestamp} {host} (default {timestamp}.{body})."),
 					"prefix":           authStr("hmac: text before the signature, e.g. sha256=."),
 					"timestamp_header": authStr("hmac: also send the timestamp in this header."),
+				},
+			},
+			"signing": schema.SingleNestedBlock{
+				Description: "webhook checks: sign the event the way your provider does, with the key in an org secret (outageme_secret). Holds the secret NAME, never the value. No block = unsigned.",
+				Attributes: map[string]schema.Attribute{
+					"scheme":           authStr("Required: stripe (Stripe-Signature), standard (Standard Webhooks: Svix, Clerk, Resend…), hmac (generic) or none."),
+					"secret":           authStr("stripe, standard and hmac (required): the outageme_secret name of the signing key."),
+					"header":           authStr("stripe (default Stripe-Signature) and hmac (default X-Signature): the signature header."),
+					"algo":             authStr("hmac: sha256 (default), sha1 or sha512."),
+					"encoding":         authStr("hmac: hex (default) or base64."),
+					"template":         authStr("hmac: the string to sign from {body} (required), {timestamp} and {id} (default {body})."),
+					"prefix":           authStr("hmac: text before the signature, e.g. sha256=."),
+					"timestamp_header": authStr("hmac: send the timestamp in this header (required when template uses {timestamp})."),
+				},
+			},
+			"tool_call": schema.SingleNestedBlock{
+				Description: "mcp checks (verified domains): call one tool and assert on its result. Called only when the server annotates the tool readOnlyHint.",
+				Attributes: map[string]schema.Attribute{
+					"name": authStr("Required: the tool to call."),
+					"arguments": schema.StringAttribute{Optional: true, CustomType: jsonType{kind: jsonObject},
+						Description: "The arguments as a JSON object, written with jsonencode({...}), at most 4 KB, no secrets. Compared by meaning."},
+					"assert": schema.StringAttribute{Optional: true, CustomType: jsonType{kind: jsonAsserts},
+						Description: "Assertions on the result, as in api steps: jsonencode([{ source, op, path/header, value }]). Compared by meaning."},
 				},
 			},
 		},
@@ -208,6 +260,7 @@ func (r *checkResource) body(ctx context.Context, m *checkModel, resp *diagHolde
 	if a := authBody(m.Auth); a != nil {
 		b["auth"] = a
 	}
+	r.typedBody(ctx, m, b, resp)
 	for k, v := range map[string]types.Bool{"keyword_absent": m.KeywordAbsent, "follow": m.Follow, "paused": m.Paused} {
 		putBool(b, k, v)
 	}
@@ -239,6 +292,7 @@ func withDefault(v types.Int64, d int64) types.Int64 {
 // can't return ping_url or rotation, so those are left alone.
 func (r *checkResource) fill(m *checkModel, c map[string]any) {
 	priorCron, priorAuth := m.Cron, m.Auth
+	priorEvent, priorSigning, priorToolCall, priorExpect := m.Event, m.Signing, m.ToolCall, m.Expect
 	m.ID = jStr(c, "check_id")
 	m.Type, m.Name, m.URL = jStr(c, "type"), jStr(c, "name"), jStr(c, "url")
 	m.Method, m.Body, m.Keyword = jStr(c, "method"), jStr(c, "body"), jStr(c, "keyword")
@@ -246,6 +300,9 @@ func (r *checkResource) fill(m *checkModel, c map[string]any) {
 	m.KeywordAbsent, m.Follow, m.Paused = jBool(c, "keyword_absent"), jBool(c, "follow"), jBool(c, "paused")
 	m.MaxMs, m.Port, m.Interval, m.Timeout = withDefault(jInt(c, "max_ms"), 0), jInt(c, "port"), jInt(c, "interval"), jInt(c, "timeout")
 	m.Headers, m.Expect = jStrMap(c, "headers"), jIntList(c, "expect")
+	if sameStatuses(priorExpect, m.Expect) {
+		m.Expect = priorExpect // the API sorts and de-duplicates: [204, 200] is stored as [200, 204]
+	}
 	m.Locations, m.Tags, m.Deps = jStrList(c, "locations"), jStrList(c, "tags"), jStrList(c, "deps")
 	m.SLA = jFloat(c, "sla")
 	m.AlertAfter = withDefault(jInt(c, "alert_after"), 1)
@@ -263,6 +320,51 @@ func (r *checkResource) fill(m *checkModel, c map[string]any) {
 		m.Steps = stepsValue{StringValue: types.StringValue(canonicalJSON(raw))}
 	}
 	m.Auth = authFromAPI(c["auth"], priorAuth)
+	// webhook
+	m.Event = jsonNull(jsonObject)
+	if ev, ok := c["event"].(map[string]any); ok {
+		m.Event = jsonFromAPI(jsonObject, ev, priorEvent)
+		if priorEvent.IsNull() && canonOf(jsonObject, ev) == defaultEvent {
+			m.Event = jsonNull(jsonObject) // the default the API fills in
+		}
+	}
+	m.Signing = signingFromAPI(c["signing"], priorSigning)
+	m.RejectBadSignature = jBoolOpt(c, "reject_bad_signature")
+	// mcp
+	m.ExpectTools, m.ExpectProtocol = jStrList(c, "expect_tools"), jStr(c, "expect_protocol")
+	m.OAuthMetadata = jBoolOpt(c, "oauth_metadata")
+	m.ToolCall = toolCallFromAPI(c["tool_call"], priorToolCall)
+	// model
+	m.ModelProvider, m.Model, m.Secret = jStr(c, "provider"), jStr(c, "model"), jStr(c, "secret")
+	m.Stream, m.MaxTTFTMs, m.CallsPerMonth = jBoolOpt(c, "stream"), jInt(c, "max_ttft_ms"), jInt(c, "calls_per_month")
+}
+
+// typedBody adds the webhook, mcp and model fields to an API body.
+func (r *checkResource) typedBody(ctx context.Context, m *checkModel, b map[string]any, resp *diagHolder) {
+	for k, v := range map[string]types.String{"expect_protocol": m.ExpectProtocol, "provider": m.ModelProvider,
+		"model": m.Model, "secret": m.Secret} {
+		putStr(b, k, v)
+	}
+	for k, v := range map[string]types.Bool{"reject_bad_signature": m.RejectBadSignature,
+		"oauth_metadata": m.OAuthMetadata, "stream": m.Stream} {
+		putBool(b, k, v)
+	}
+	putInt(b, "max_ttft_ms", m.MaxTTFTMs)
+	putList[string](ctx, b, "expect_tools", m.ExpectTools, resp.d)
+	if m.Event.known() {
+		ev, err := parseKind(jsonObject, m.Event.ValueString())
+		if err != nil {
+			resp.d.AddAttributeError(path.Root("event"), "Invalid event", err.Error())
+		} else {
+			b["event"] = ev
+		}
+	}
+	if s := signingBody(m.Signing); s != nil {
+		b["signing"] = s
+	}
+	if t := toolCallBody(m.ToolCall, resp); t != nil {
+		b["tool_call"] = t
+	}
 }
 
 type checkEnvelope struct {

@@ -6,7 +6,9 @@ page_title: "outageme_check"
 
 See the README table and `examples/main.tf`; the schema descriptions are in `terraform providers schema -json`.
 
-`type` is `http` (default), `tcp`, `dns`, `api` (multi-step, below) or `heartbeat` (below).
+`type` is `http` (default), `tcp`, `dns`, `api` (multi-step), `webhook` (a signed test event
+to your receiver), `mcp` (an MCP server), `model` (an AI model API) or `heartbeat`; each has a
+section below. Attributes another type takes are refused at plan time.
 
 ## Locations
 
@@ -112,7 +114,7 @@ resource "outageme_check" "login_flow" {
 }
 ```
 
-## Authentication (`auth` block, http checks)
+## Authentication (`auth` block, http and mcp checks)
 
 Team plan, verified domains only. The block names an `outageme_secret`; it never holds a
 value. `kind` and `secret` are required.
@@ -138,3 +140,155 @@ resource "outageme_check" "orders" {
   }
 }
 ```
+
+## Webhook receiver checks (`type = "webhook"`)
+
+Team plan; the receiver's host must be on a verified domain. Every 15 minutes (the only
+`interval`, so a receiver's queue is never flooded) outage.me POSTs a test event to `url`,
+signed the way your provider signs it, and expects a 2xx (or your `expect` statuses, and
+`keyword` in the answer, within `max_ms`). Each event carries the header
+`X-OutageMe-Test: 1` and the field `"outage_me_test": true`, so your handler can drop it
+after verifying the signature.
+
+`event` is the test event as a JSON object written with `jsonencode()`, at most 8 KB; left
+out, it is `{"type": "outage_me.test"}`. String values may use `{{$timestamp}}`, `{{$uuid}}`
+and `{{$random}}`, never a secret. It is compared by meaning, like `steps`. `headers` are
+plain values (the signature headers are added for you).
+
+The `signing` block names the signing key's `outageme_secret`; no block means unsigned.
+
+| scheme | Sends | Also takes |
+|---|---|---|
+| `stripe` | `Stripe-Signature: t=<ts>,v1=<hex HMAC-SHA256 of "<ts>.<body>">` | `secret` (required), `header` (default `Stripe-Signature`) |
+| `standard` | Standard Webhooks (Svix, Clerk, Resend…): `webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64>`; the key may start with `whsec_` | `secret` (required) |
+| `hmac` | `header` = `prefix` + HMAC of `template` | `secret` (required), `header` (default `X-Signature`), `algo` (`sha256` default, `sha1`, `sha512`), `encoding` (`hex` default, `base64`), `template` (from `{body}` (required), `{timestamp}`, `{id}`; default `{body}`), `prefix`, `timestamp_header` (required when the template signs `{timestamp}`) |
+| `none` | no signature | (nothing) |
+
+`reject_bad_signature = true` also sends the event with a deliberately wrong signature: the
+check goes down (`bad_signature_accepted`) if the receiver answers it with a 2xx. An
+endpoint that stops verifying signatures is a security regression this catches. It needs a
+signing scheme.
+
+```hcl
+# GitHub-style: X-Hub-Signature-256: sha256=<hex HMAC-SHA256 of the body>
+resource "outageme_check" "github_hook" {
+  type = "webhook"
+  url  = "https://hooks.acme.com/github"
+  event = jsonencode({
+    zen  = "Keep it logically awesome."
+    hook = { id = "{{$uuid}}", events = ["push"] }
+  })
+  headers = { "X-GitHub-Event" = "ping" }
+  signing {
+    scheme = "hmac"
+    secret = outageme_secret.github_hook.name
+    header = "X-Hub-Signature-256"
+    prefix = "sha256="
+  }
+  reject_bad_signature = true
+  depends_on           = [outageme_domain_verification.acme]
+}
+
+# Stripe-style, with the default test event
+resource "outageme_check" "stripe_hook" {
+  type = "webhook"
+  url  = "https://hooks.acme.com/stripe"
+  signing {
+    scheme = "stripe"
+    secret = outageme_secret.stripe_whsec.name
+  }
+}
+```
+
+## MCP server checks (`type = "mcp"`)
+
+Team plan. Each run does the MCP handshake (`initialize`) and `tools/list` against `url`
+(Streamable HTTP). `expect_tools` lists tool names that must be present (up to 50),
+`expect_protocol` pins the protocol version the server answers (e.g. `2025-06-18`), and
+`max_ms` limits the whole run.
+
+A server on one of your verified domains also takes `headers`, an `auth` block (as for
+http checks, below), `oauth_metadata = true` (check its RFC 9728 protected-resource
+metadata and the authorization server it names) and a `tool_call` block. Any other server
+(a third party you depend on) gets the read-only handshake and `tools/list` only, every 15
+minutes; the API refuses the rest until you verify the domain.
+
+`tool_call` calls one tool, only if the server annotates it `readOnlyHint`: `name`
+(required), `arguments` (a JSON object, `jsonencode({...})`, at most 4 KB, no secrets) and
+`assert` (`jsonencode([...])`, the same assertions as api steps: `source` json/header/body,
+`op`, `path`/`header`, `value`). Both are compared by meaning.
+
+```hcl
+# a third-party server you depend on
+resource "outageme_check" "vendor_mcp" {
+  type         = "mcp"
+  url          = "https://mcp.vendor.example/mcp"
+  expect_tools = ["search"]
+}
+
+# your own server
+resource "outageme_check" "our_mcp" {
+  type            = "mcp"
+  url             = "https://mcp.acme.com/mcp"
+  interval        = 5
+  expect_tools    = ["search", "fetch"]
+  expect_protocol = "2025-06-18"
+  oauth_metadata  = true
+  auth {
+    kind   = "bearer"
+    secret = outageme_secret.mcp_token.name
+  }
+  tool_call {
+    name      = "search"
+    arguments = jsonencode({ query = "status", limit = 1 })
+    assert = jsonencode([
+      { source = "json", op = "eq", path = "$.isError", value = false },
+    ])
+  }
+  depends_on = [outageme_domain_verification.acme]
+}
+```
+
+## AI model API checks (`type = "model"`)
+
+Team plan. Each run sends a minimal request ("Reply with OK.", at most 5 output tokens) to
+the model with your own API key, kept in an `outageme_secret` named by `secret`, and records
+success, total time and (with `stream`, the default) the time to the first token. The
+check is down on a revoked key (`auth`), rate limiting, an error status, an error inside
+the stream, an empty answer, or when slower than `max_ms` / `max_ttft_ms`.
+
+`model_provider` is `openai`, `anthropic`, `gemini` (their own API hosts) or
+`openai_compatible` (any `/v1/chat/completions` endpoint, given as `url`, on one of your
+verified domains: the key is sent there). `model` is the model id. The tokens are billed to
+you by your provider, so `interval` is 5 or 15 minutes (default 15); `calls_per_month`
+(read-only) shows how many calls the check makes: 60 / interval x 24 x 30 x locations.
+
+```hcl
+resource "outageme_check" "claude" {
+  type           = "model"
+  model_provider = "anthropic"
+  model          = "claude-haiku-4-5"
+  secret         = outageme_secret.anthropic_key.name
+  max_ttft_ms    = 2000
+}
+
+resource "outageme_check" "gateway" {
+  type           = "model"
+  model_provider = "openai_compatible"
+  url            = "https://llm.acme.com/v1/chat/completions"
+  model          = "llama-3.1-8b"
+  secret         = outageme_secret.gateway_key.name
+  interval       = 5
+  depends_on     = [outageme_domain_verification.acme]
+}
+
+output "claude_calls_per_month" {
+  value = outageme_check.claude.calls_per_month
+}
+```
+
+## Import
+
+`terraform import outageme_check.x <check_id>`. An imported check reads back the API's own
+spelling (lower-case `algo`, sorted `expect`, `assert` with `source = "json"`…), so the first
+plan after an import may show one in-place update that changes nothing on the API.

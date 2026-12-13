@@ -3,14 +3,15 @@
 [![Terraform Registry](https://img.shields.io/badge/terraform%20registry-outage--me%2Foutageme-7B42BC?logo=terraform)](https://registry.terraform.io/providers/outage-me/outageme/latest)
 
 Uptime checks on your own endpoints, run from up to 7 locations, multi-step API checks,
-heartbeat (cron job) checks and write-only org secrets, plus alert channels,
+webhook receiver, MCP server and AI model API checks, heartbeat (cron job) checks and
+write-only org secrets, plus alert channels,
 maintenance windows, domain ownership and your public status page, as code
 (ADR 013 M3-2, #225). It is built on the `/v1/monitor` REST API
 (https://outage.me/openapi.json, published while Monitor is on).
 
 | Resource | What it manages |
 |---|---|
-| `outageme_check` | An http, tcp, dns, multi-step `api` or `heartbeat` check, with its alert rules (`sla`, `channels`, `alert_after`, `realert_min`, `escalate_min`, `escalate_to`); http checks take an `auth` block |
+| `outageme_check` | An http, tcp, dns, multi-step `api`, `webhook` (signed test event), `mcp` (MCP server), `model` (AI model API) or `heartbeat` check, with its alert rules (`sla`, `channels`, `alert_after`, `realert_min`, `escalate_min`, `escalate_to`); http and mcp checks take an `auth` block |
 | `outageme_secret` | A write-only org secret (Team plan) that checks use by name: `auth`, or `{{secret.NAME}}` in headers and bodies |
 | `outageme_channel` | email (an org member), Slack, Teams, signed webhook, PagerDuty, Opsgenie |
 | `outageme_maintenance_window` | One-off (`start`/`end`) or weekly UTC (`days`/`at`/`minutes`) |
@@ -43,8 +44,12 @@ Behaviour worth knowing:
   5 minutes or slower, at most 3; make such checks `depends_on` the verification.
 - Heartbeats: `ping_url` (sensitive) is returned only at creation, so it lives in state.
   Set or change `rotation` to get a new one; the old URL stops at once.
-- `steps` of an api check is a `jsonencode([...])` string compared by meaning (key order,
-  whitespace and API defaults never show as a diff).
+- `steps` of an api check, a webhook `event` and an mcp `tool_call`'s `arguments` and
+  `assert` are `jsonencode()` strings compared by meaning (key order, whitespace and API
+  defaults never show as a diff).
+- A model check's tokens are billed by your provider: `calls_per_month` (read-only) shows
+  how many calls it makes. Its provider is `model_provider` (`provider` is a Terraform
+  meta-argument).
 - Secret values are write-only: Terraform keeps the configured value in state and can't
   see a change made in the app. Reference `outageme_secret.x.name` from checks so the
   secret is created first and deleted last.
@@ -62,7 +67,11 @@ Published from the public repository `outage-me/terraform-provider-outageme`
 (created 2026-10-26 under marcioyoshida, moved to the outage-me org 2026-11-21; GitHub redirects the old URL). Copy this folder there and push a `vX.Y.Z` tag. Its
 `.github/workflows/release.yml` runs GoReleaser and signs the checksums with the release
 key (secrets `GPG_PRIVATE_KEY` and `PASSPHRASE`; public half in `signing-key.asc`,
-fingerprint 9C2648181D863D9B8F7503FEA7F1D3C0A1D0CA16). Latest release: v0.4.0 (2026-12-13): heartbeat checks with `ping_url` and
+fingerprint 9C2648181D863D9B8F7503FEA7F1D3C0A1D0CA16). Latest release: v0.5.0 (2026-12-13):
+`outageme_check` types `webhook` (#304: `event`, `signing` block, `reject_bad_signature`),
+`mcp` (#306: `expect_tools`, `expect_protocol`, `oauth_metadata`, `auth`, `tool_call` block)
+and `model` (#306: `model_provider`, `model`, `secret`, `stream`, `max_ttft_ms`, read-only
+`calls_per_month`); a configured `expect` order no longer fails the apply. v0.4.0 (2026-12-13): heartbeat checks with `ping_url` and
 `rotation` (#296), `outageme_secret` and the http check `auth` block (#303), multi-step
 `api` checks with `steps` and `max_total_ms` (#302). v0.3.0 (2026-11-22): São Paulo and Oregon as paid opt-in locations (#308). v0.2.0 (2026-11-21) was the first with the `outage-me/outageme` address.
 

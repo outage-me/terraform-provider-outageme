@@ -41,6 +41,14 @@ func jBool(m map[string]any, k string) types.Bool {
 	return types.BoolValue(false)
 }
 
+// jBoolOpt is null when the API didn't return the field (another check type's).
+func jBoolOpt(m map[string]any, k string) types.Bool {
+	if v, ok := m[k].(bool); ok {
+		return types.BoolValue(v)
+	}
+	return types.BoolNull()
+}
+
 func jStrList(m map[string]any, k string) types.List {
 	raw, _ := m[k].([]any)
 	if len(raw) == 0 {
@@ -65,6 +73,33 @@ func jIntList(m map[string]any, k string) types.List {
 		}
 	}
 	return types.ListValueMust(types.Int64Type, vals)
+}
+
+// sameStatuses: a configured status list equals the stored one once sorted and
+// de-duplicated (model._statuses).
+func sameStatuses(prior, stored types.List) bool {
+	if prior.IsNull() || prior.IsUnknown() || stored.IsNull() {
+		return false
+	}
+	var raw []any
+	for _, v := range prior.Elements() {
+		n, ok := v.(types.Int64)
+		if !ok || n.IsUnknown() || n.IsNull() {
+			return false
+		}
+		raw = append(raw, float64(n.ValueInt64()))
+	}
+	want := canonStatuses(raw)
+	got := stored.Elements()
+	if len(want) != len(got) {
+		return false
+	}
+	for i, n := range want {
+		if !got[i].Equal(types.Int64Value(int64(n))) {
+			return false
+		}
+	}
+	return true
 }
 
 func jStrMap(m map[string]any, k string) types.Map {

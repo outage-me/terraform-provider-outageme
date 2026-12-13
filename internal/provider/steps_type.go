@@ -249,29 +249,8 @@ func canonStep(st map[string]any) map[string]any {
 	if pyTruthy(schema) {
 		out["schema"] = schema
 	}
-	if list, ok := st["assert"].([]any); ok {
-		var as []any
-		for _, it := range list {
-			a, _ := it.(map[string]any)
-			src, op := pyStr(a["source"]), pyStr(a["op"])
-			if src == "" {
-				src = "json"
-			}
-			ca := map[string]any{"source": src, "op": op}
-			switch src {
-			case "json":
-				ca["path"] = strings.TrimSpace(pyStr(a["path"]))
-			case "header":
-				ca["header"] = strings.TrimSpace(pyStr(a["header"]))
-			}
-			if op != "exists" && op != "absent" && a["value"] != nil {
-				ca["value"] = a["value"]
-			}
-			as = append(as, ca)
-		}
-		if len(as) > 0 {
-			out["assert"] = as
-		}
+	if as := canonAsserts(st["assert"]); len(as) > 0 {
+		out["assert"] = as
 	}
 	if list, ok := st["extract"].([]any); ok {
 		var xs []any
@@ -297,6 +276,35 @@ func canonStep(st map[string]any) map[string]any {
 		}
 	}
 	return out
+}
+
+// canonAsserts mirrors the assertion part of model._step: source defaults to json, path
+// or header trimmed, no value for exists/absent (or when null).
+func canonAsserts(v any) []any {
+	list, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	var as []any
+	for _, it := range list {
+		a, _ := it.(map[string]any)
+		src, op := pyStr(a["source"]), pyStr(a["op"])
+		if src == "" {
+			src = "json"
+		}
+		ca := map[string]any{"source": src, "op": op}
+		switch src {
+		case "json":
+			ca["path"] = strings.TrimSpace(pyStr(a["path"]))
+		case "header":
+			ca["header"] = strings.TrimSpace(pyStr(a["header"]))
+		}
+		if op != "exists" && op != "absent" && a["value"] != nil {
+			ca["value"] = a["value"]
+		}
+		as = append(as, ca)
+	}
+	return as
 }
 
 // authFields: the fields each auth kind keeps (model._auth); the API drops the others.

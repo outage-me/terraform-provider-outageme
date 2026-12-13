@@ -62,19 +62,32 @@ func authFromAPI(raw any, prior *authModel) *authModel {
 		return nil
 	}
 	out := &authModel{}
-	kind := fmt.Sprint(a["kind"])
-	pf := map[string]*types.String{}
+	var pf map[string]*types.String
 	if prior != nil {
 		pf = prior.fields()
 	}
-	for k, dst := range out.fields() {
+	blockFromAPI(a, fmt.Sprint(a["kind"]), out.fields(), pf, authDefaults)
+	return out
+}
+
+// blockFromAPI fills a block of strings (out) from its stored copy a. prior holds the
+// configured fields (nil on import, when the defaults are simply dropped).
+func blockFromAPI(a map[string]any, kind string, out, prior map[string]*types.String,
+	defaults map[string]map[string]string) {
+	for k, dst := range out {
 		*dst = jStr(a, k)
-		p, ok := pf[k]
+		if prior == nil {
+			if d, has := defaults[kind][k]; has && dst.ValueString() == d {
+				*dst = types.StringNull()
+			}
+			continue
+		}
+		p, ok := prior[k]
 		if !ok || p.IsUnknown() {
 			continue
 		}
 		if p.IsNull() {
-			if d, has := authDefaults[kind][k]; has && dst.ValueString() == d {
+			if d, has := defaults[kind][k]; has && dst.ValueString() == d {
 				*dst = types.StringNull()
 			}
 			continue
@@ -87,14 +100,6 @@ func authFromAPI(raw any, prior *authModel) *authModel {
 			*dst = *p
 		}
 	}
-	if prior == nil { // import: drop the defaults so a minimal config matches
-		for k, d := range authDefaults[kind] {
-			if f := out.fields()[k]; f.ValueString() == d {
-				*f = types.StringNull()
-			}
-		}
-	}
-	return out
 }
 
 // authProblems lists what the API would refuse or silently drop (a dropped field would
@@ -147,15 +152,25 @@ var onlyFor = map[string][]string{
 	"period": {"heartbeat"}, "cron": {"heartbeat"}, "tz": {"heartbeat"}, "grace": {"heartbeat"},
 	"max_run": {"heartbeat"}, "rotation": {"heartbeat"},
 	"steps": {"api"}, "max_total_ms": {"api"},
-	"auth": {"http"},
+	"auth":  {"http", "mcp"},
+	"event": {"webhook"}, "signing": {"webhook"}, "reject_bad_signature": {"webhook"},
+	"expect_tools": {"mcp"}, "expect_protocol": {"mcp"}, "oauth_metadata": {"mcp"}, "tool_call": {"mcp"},
+	"model_provider": {"model"}, "model": {"model"}, "secret": {"model"}, "stream": {"model"},
+	"max_ttft_ms": {"model"},
 }
 
-// probedOnly: attributes a heartbeat or api check never takes.
+// probedOnly: attributes a check type never takes (the API ignores them, so they would
+// never converge).
 var probedOnly = map[string][]string{
 	"heartbeat": {"url", "method", "headers", "body", "expect", "keyword", "keyword_absent", "max_ms",
 		"follow", "host", "port", "banner", "record", "answer", "interval", "timeout", "locations"},
 	"api": {"url", "method", "headers", "body", "expect", "keyword", "keyword_absent", "max_ms",
 		"follow", "host", "port", "banner", "record", "answer"},
+	"webhook": {"method", "body", "keyword_absent", "follow", "host", "port", "banner", "record", "answer"},
+	"mcp": {"method", "body", "expect", "keyword", "keyword_absent", "follow", "host", "port", "banner",
+		"record", "answer"},
+	"model": {"method", "headers", "body", "expect", "keyword", "keyword_absent", "follow", "host", "port",
+		"banner", "record", "answer"},
 }
 
 func (m *checkModel) setInConfig() map[string]bool {
@@ -167,10 +182,16 @@ func (m *checkModel) setInConfig() map[string]bool {
 		"interval": m.Interval, "timeout": m.Timeout, "locations": m.Locations,
 		"period": m.Period, "cron": m.Cron, "tz": m.TZ, "grace": m.Grace, "max_run": m.MaxRun,
 		"rotation": m.Rotation, "steps": m.Steps, "max_total_ms": m.MaxTotalMs,
+		"event": m.Event, "reject_bad_signature": m.RejectBadSignature, "expect_tools": m.ExpectTools,
+		"expect_protocol": m.ExpectProtocol, "oauth_metadata": m.OAuthMetadata,
+		"model_provider": m.ModelProvider, "model": m.Model, "secret": m.Secret, "stream": m.Stream,
+		"max_ttft_ms": m.MaxTTFTMs,
 	} {
 		set[k] = !v.IsNull()
 	}
 	set["auth"] = m.Auth != nil
+	set["signing"] = m.Signing != nil
+	set["tool_call"] = m.ToolCall != nil
 	return set
 }
 
@@ -214,6 +235,23 @@ func configProblems(m *checkModel) []string {
 		}
 	case "http":
 		out = append(out, authProblems(m.Auth)...)
+	case "webhook":
+		if !set["url"] {
+			out = append(out, "a webhook check needs url: your receiver's https URL")
+		}
+		if v := m.Interval; known(v) && v.ValueInt64() != 15 {
+			out = append(out, "a webhook check runs every 15 minutes, so a receiver's queue is never flooded")
+		}
+		out = append(out, eventProblems(m.Event)...)
+		out = append(out, signingProblems(m.Signing, m.RejectBadSignature)...)
+		out = append(out, webhookHeaderProblems(m.Headers)...)
+	case "mcp":
+		if !set["url"] {
+			out = append(out, "an mcp check needs url: the MCP server's https URL")
+		}
+		out = append(out, mcpProblems(m)...)
+	case "model":
+		out = append(out, modelProblems(m)...)
 	}
 	return out
 }

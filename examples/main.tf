@@ -80,6 +80,67 @@ resource "outageme_check" "login_flow" {
   depends_on = [outageme_secret.api_token, outageme_domain_verification.acme]
 }
 
+# A webhook receiver check: a signed test event every 15 minutes (Team plan, verified
+# hosts). The check also fails if the receiver accepts a wrongly signed event.
+resource "outageme_secret" "stripe_whsec" {
+  name  = "STRIPE_WHSEC"
+  value = var.stripe_webhook_secret
+}
+
+resource "outageme_check" "stripe_hook" {
+  type  = "webhook"
+  url   = "https://hooks.acme.com/stripe"
+  event = jsonencode({ type = "invoice.paid", id = "evt_{{$uuid}}" })
+  signing {
+    scheme = "stripe"
+    secret = outageme_secret.stripe_whsec.name
+  }
+  reject_bad_signature = true
+  depends_on           = [outageme_domain_verification.acme]
+}
+
+# An MCP server you depend on (handshake + tools/list; third-party servers get only that).
+resource "outageme_check" "vendor_mcp" {
+  type         = "mcp"
+  url          = "https://mcp.vendor.example/mcp"
+  expect_tools = ["search"]
+}
+
+# Your own MCP server: credentials and a read-only test tool call.
+resource "outageme_check" "our_mcp" {
+  type         = "mcp"
+  url          = "https://mcp.acme.com/mcp"
+  expect_tools = ["search", "fetch"]
+  auth {
+    kind   = "bearer"
+    secret = outageme_secret.api_token.name
+  }
+  tool_call {
+    name      = "search"
+    arguments = jsonencode({ query = "status", limit = 1 })
+    assert    = jsonencode([{ source = "json", op = "eq", path = "$.isError", value = false }])
+  }
+  depends_on = [outageme_domain_verification.acme]
+}
+
+# An AI model API check with your own key (your provider bills the tokens).
+resource "outageme_secret" "anthropic_key" {
+  name  = "ANTHROPIC_KEY"
+  value = var.anthropic_api_key
+}
+
+resource "outageme_check" "claude" {
+  type           = "model"
+  model_provider = "anthropic"
+  model          = "claude-haiku-4-5"
+  secret         = outageme_secret.anthropic_key.name
+  max_ttft_ms    = 2000
+}
+
+output "claude_calls_per_month" {
+  value = outageme_check.claude.calls_per_month
+}
+
 # A heartbeat: the nightly job calls ping_url; alert when it is 15 minutes late.
 resource "outageme_check" "backup" {
   type     = "heartbeat"
@@ -115,6 +176,16 @@ variable "pagerduty_routing_key" {
 }
 
 variable "api_token" {
+  type      = string
+  sensitive = true
+}
+
+variable "stripe_webhook_secret" {
+  type      = string
+  sensitive = true
+}
+
+variable "anthropic_api_key" {
   type      = string
   sensitive = true
 }
