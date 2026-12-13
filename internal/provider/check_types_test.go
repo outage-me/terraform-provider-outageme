@@ -66,6 +66,12 @@ func newCheck() checkModel {
 	m.Authoritative, m.DNSSEC, m.AllowMutation = types.BoolNull(), types.BoolNull(), types.BoolNull()
 	m.Query, m.OperationName, m.Operation = types.StringNull(), types.StringNull(), types.StringUnknown()
 	m.Variables, m.Assert = jsonNull(jsonObject), jsonNull(jsonAsserts)
+	m.TLS, m.Service, m.CertWarnDays = types.BoolNull(), types.StringNull(), types.Int64Null()
+	m.Mode, m.Viewport, m.Waterfall = types.StringNull(), types.StringNull(), types.Int64Null()
+	m.AllowHosts, m.MaxCLS = types.SetNull(types.StringType), types.Float64Null()
+	m.MaxLCPMs, m.MaxLoadMs, m.MaxTTFBMs = types.Int64Null(), types.Int64Null(), types.Int64Null()
+	m.MaxBytes, m.MaxRequests, m.TrendPct = types.Int64Null(), types.Int64Null(), types.Int64Null()
+	m.Hosts, m.SecretRefs = types.ListUnknown(types.StringType), types.ListUnknown(types.StringType)
 	return m
 }
 

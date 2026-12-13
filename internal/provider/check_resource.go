@@ -92,6 +92,25 @@ type checkModel struct {
 	AllowMutation types.Bool   `tfsdk:"allow_mutation"`
 	Assert        jsonValue    `tfsdk:"assert"`
 	Operation     types.String `tfsdk:"operation"`
+	// grpc (#305)
+	TLS          types.Bool   `tfsdk:"tls"`
+	Service      types.String `tfsdk:"service"`
+	CertWarnDays types.Int64  `tfsdk:"cert_warn_days"`
+	// browser (#226/#227)
+	Mode        types.String  `tfsdk:"mode"`
+	Viewport    types.String  `tfsdk:"viewport"`
+	Waterfall   types.Int64   `tfsdk:"waterfall"`
+	AllowHosts  types.Set     `tfsdk:"allow_hosts"`
+	MaxLCPMs    types.Int64   `tfsdk:"max_lcp_ms"`
+	MaxLoadMs   types.Int64   `tfsdk:"max_load_ms"`
+	MaxTTFBMs   types.Int64   `tfsdk:"max_ttfb_ms"`
+	MaxBytes    types.Int64   `tfsdk:"max_bytes"`
+	MaxRequests types.Int64   `tfsdk:"max_requests"`
+	MaxCLS      types.Float64 `tfsdk:"max_cls"`
+	TrendPct    types.Int64   `tfsdk:"trend_pct"`
+	// read-only, where the API returns them
+	Hosts      types.List `tfsdk:"hosts"`
+	SecretRefs types.List `tfsdk:"secret_refs"`
 }
 
 func (r *checkResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -117,34 +136,39 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 	authStr := func(desc string) schema.StringAttribute {
 		return schema.StringAttribute{Optional: true, Description: desc}
 	}
+	browserInt := func(desc string) schema.Int64Attribute {
+		return schema.Int64Attribute{Optional: true, Computed: true, Description: desc,
+			PlanModifiers: []planmodifier.Int64{typeInt64Plan{map[string]int64{"browser": 0}}}}
+	}
 	resp.Schema = schema.Schema{
-		Description: "An uptime check on your own endpoint, run from 3-7 locations, a multi-step API check (type api), a GraphQL operation (type graphql), a signed test event to your webhook receiver (type webhook), an MCP server check (type mcp), an AI model API check (type model), or a heartbeat your own job calls (type heartbeat). Until its domain is verified (outageme_domain), a probed check is limited to a plain GET on port 80/443 every 5 minutes or slower.",
+		Description: "An uptime check on your own endpoint, run from 3-7 locations, a multi-step API check (type api), a GraphQL operation (type graphql), a gRPC health check (type grpc), a real-browser page-speed or scripted journey check (type browser), a signed test event to your webhook receiver (type webhook), an MCP server check (type mcp), an AI model API check (type model), or a heartbeat your own job calls (type heartbeat). Until its domain is verified (outageme_domain), a probed check is limited to a plain GET on port 80/443 every 5 minutes or slower.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{Computed: true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 			"type": schema.StringAttribute{Optional: true, Computed: true,
-				Description: "http (default), tcp, dns, api, graphql, webhook, mcp, model or heartbeat. Changing to or from heartbeat replaces the check.",
+				Description: "http (default), tcp, dns, api, graphql, grpc, browser, webhook, mcp, model or heartbeat. Changing to or from heartbeat replaces the check.",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(heartbeatBoundary,
 					"A heartbeat can't become a probed check or back.", "A heartbeat can't become a probed check or back.")}},
 			"name":           strC("Display name; defaults from the target."),
-			"url":            str("http, graphql, webhook and mcp checks: the http(s) URL; model checks with model_provider openai_compatible: the https chat completions endpoint."),
+			"url":            str("http, graphql, browser, webhook and mcp checks: the http(s) URL (browser: the page to load first); model checks with model_provider openai_compatible: the https chat completions endpoint."),
 			"method":         strC("http checks: GET (default), HEAD, POST, PUT or OPTIONS."),
-			"headers":        schema.MapAttribute{ElementType: types.StringType, Optional: true, Sensitive: true, Description: "http, graphql, webhook and mcp checks: request headers (verified domains only; webhook: plain values; graphql: no Content-Type)."},
+			"headers":        schema.MapAttribute{ElementType: types.StringType, Optional: true, Sensitive: true, Description: "http, graphql, grpc, webhook and mcp checks: request headers (verified domains only; webhook: plain values; graphql: no Content-Type; grpc: the call's metadata, names in lower case, no grpc-*, te, content-type or user-agent)."},
 			"body":           str("http checks: request body for POST/PUT."),
 			"expect":         schema.ListAttribute{ElementType: types.Int64Type, Optional: true, Description: "Accepted HTTP statuses; omitted = 200-399."},
 			"keyword":        str("http checks: the page must contain this text."),
 			"keyword_absent": boolC("Invert keyword: the page must NOT contain it."),
-			"max_ms":         intC("Fail when slower than this many milliseconds (0 = off)."),
+			"max_ms":         intC("Fail when slower than this many milliseconds (0 = off, at most 30000)."),
 			"follow":         boolC("Follow redirects."),
-			"host":           strC("tcp and dns checks: the host name (http: derived from url)."),
-			"port":           intC("tcp checks: the port (http: derived from url)."),
-			"banner":         str("tcp checks: the greeting must contain this text."),
-			"record":         strC("dns checks: A, AAAA, CNAME, MX, TXT or NS."),
-			"answer":         str("dns checks: the expected answer."),
-			"interval":       intC("Minutes between checks: 1, 5 (default) or 15. webhook: 15 only. mcp on an unverified domain: 15. model: 5 or 15 (default)."),
-			"timeout":        intC("Seconds, 1-30 (default 10)."),
+			"host":           strC("tcp, dns and grpc checks: the host name, in lower case (http, browser: derived from url)."),
+			"port": schema.Int64Attribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.Int64{grpcTLSPlan{tls: 443, plain: 80}},
+				Description: "tcp and grpc checks: the port (grpc: default 443, or 80 with tls = false; http, browser: derived from url)."},
+			"banner":   str("tcp checks: the greeting must contain this text."),
+			"record":   strC("dns checks: A, AAAA, CNAME, MX, TXT or NS."),
+			"answer":   str("dns checks: the expected answer."),
+			"interval": intC("Minutes between checks: 1, 5 (default) or 15. webhook: 15 only. mcp on an unverified domain: 15. model: 5 or 15 (default). browser: 15 (default), 30 or 60."),
+			"timeout":  intC("Seconds, 1-30 (default 10; browser: per action, default 15)."),
 			"locations": schema.ListAttribute{ElementType: types.StringType, Optional: true, Computed: true,
-				Description: "At least 3 of us-east-1, eu-west-2, eu-central-1, ap-south-1, ap-southeast-1, plus sa-east-1 and us-west-2 on paid plans."},
+				Description: "At least 3 of us-east-1, eu-west-2, eu-central-1, ap-south-1, ap-southeast-1, plus sa-east-1 and us-west-2 on paid plans. browser checks: where the browser runs; v1 allows only us-east-1 (Virginia), which is also what leaving it out gives (the API decides, so new browser regions need no provider release)."},
 			"tags":         strList("Short labels, for maintenance windows and filters."),
 			"deps":         strList("outage.me provider names this endpoint depends on (shown on incidents)."),
 			"paused":       boolC("Pause the check (closes an open incident quietly)."),
@@ -165,8 +189,9 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				Description:   "heartbeat: the check-in URL your job calls (GET/POST/HEAD; /start and /fail suffixes). The API returns it only at creation and on rotation, so it lives in state only; an imported heartbeat has none until you set rotation."},
 			"rotation": str("heartbeat: the \"new URL\" action. Set or change this to any new value (a date, a counter) and apply: the check gets a new ping_url and the old one stops working at once. Removing it does nothing."),
 			"steps": schema.StringAttribute{Optional: true, CustomType: stepsType{},
-				Description: "api checks (Team plan; every host on a verified domain): the steps as JSON, written with jsonencode([...]): 1 to 10 objects with url and optionally name, method, headers, body, expect, max_ms, follow, auth, schema, assert, extract. Compared by meaning: key order, whitespace and the defaults the API fills in never show as a diff."},
-			"max_total_ms": intC("api checks: limit for all steps together in milliseconds (0 = off, max 40000)."),
+				Description: "api and browser checks (Team plan; every host on a verified domain): the steps as JSON, written with jsonencode([...]). api: 1 to 10 objects with url and optionally name, method, headers, body, expect, max_ms, follow, auth, schema, assert, extract. browser (mode transaction): 1 to 25 objects with action (goto, click, fill, press, wait_for, expect_text, expect_url, expect_visible) and the fields it takes: selector, url, value, key, state, ms, text, contains, plus name and timeout. Compared by meaning: key order, whitespace and the defaults the API fills in never show as a diff."},
+			"max_total_ms": schema.Int64Attribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.Int64{typeInt64Plan{map[string]int64{"api": 0, "browser": 0}}},
+				Description: "api and browser checks: limit for all steps together in milliseconds (0 = off; api: max 40000, browser: max 60000)."},
 			"event": schema.StringAttribute{Optional: true, CustomType: jsonType{kind: jsonObject},
 				Description: "webhook checks: the test event as a JSON object, written with jsonencode({...}), at most 8 KB; omitted = {\"type\":\"outage_me.test\"}. \"outage_me_test\": true is added and the X-OutageMe-Test: 1 header is sent. String values may use {{$timestamp}}, {{$uuid}} and {{$random}}; never a secret. Compared by meaning."},
 			"reject_bad_signature": boolC("webhook checks: also send the event with a wrong signature; the check fails if the receiver accepts it (2xx). Needs a signing scheme."),
@@ -198,6 +223,31 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				Description: "graphql checks: assertions on the response's JSON paths, as in api steps: jsonencode([{ op, path, value }]) (source json only). Compared by meaning."},
 			"operation": schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{operationPlan{}},
 				Description: "graphql checks: the operation that runs, query or mutation."},
+			"tls": schema.BoolAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{typeBoolDefaultPlan{"grpc", true}},
+				Description: "grpc checks: TLS with ALPN h2 (default true); false is plaintext h2c with prior knowledge."},
+			"service": str("grpc checks: the service name to ask the health service about, e.g. my.package.Orders; left out = the whole server."),
+			"cert_warn_days": schema.Int64Attribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.Int64{grpcTLSPlan{tls: defaultCertWarnDays, plain: 0, nullElsewhere: true}},
+				Description: "grpc checks: warn this many days (0-365, default 30) before the certificate expires; 0 with tls = false."},
+			"mode": schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.String{typeStringPlan{"browser", "pagespeed"}},
+				Description: "browser checks: pagespeed (default; load url and measure it) or transaction (load url, then run steps)."},
+			"viewport": schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.String{typeStringPlan{"browser", "desktop"}},
+				Description: "browser checks: desktop (1366x900, default) or mobile (390x844)."},
+			"waterfall": schema.Int64Attribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.Int64{typeInt64Plan{map[string]int64{"browser": defaultWaterfall}}},
+				Description: "browser checks: how many of the slowest requests the result keeps (1-20, default 10)."},
+			"allow_hosts": schema.SetAttribute{ElementType: types.StringType, Optional: true,
+				Description: "browser checks: up to 5 more hosts the page may navigate to (lower case), each on a verified domain or a known identity provider (Auth0, Okta, Cognito, Microsoft, Google)."},
+			"max_lcp_ms":   browserInt("browser checks: fail when Largest Contentful Paint is over this many milliseconds (0 = off, at most 60000)."),
+			"max_load_ms":  browserInt("browser checks: fail when the page load is over this many milliseconds (0 = off, at most 60000)."),
+			"max_ttfb_ms":  browserInt("browser checks: fail when the time to first byte is over this many milliseconds (0 = off, at most 60000)."),
+			"max_bytes":    browserInt("browser checks: fail when the page weighs more than this many bytes (0 = off, at most 209715200)."),
+			"max_requests": browserInt("browser checks: fail when the page makes more requests than this (0 = off, at most 5000)."),
+			"trend_pct":    browserInt("browser checks, mode pagespeed: fail when LCP (or load) is worse than its own 7-day median by more than this percentage (0 = off, else 10-500)."),
+			"max_cls": schema.Float64Attribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.Float64{typeFloat64Plan{"browser", 0}},
+				Description: "browser checks: fail when the cumulative layout shift is over this (0 = off, at most 10, up to 3 decimals)."},
+			"hosts": schema.ListAttribute{ElementType: types.StringType, Computed: true,
+				Description: "api and browser checks: every host the check visits, as the API worked it out."},
+			"secret_refs": schema.ListAttribute{ElementType: types.StringType, Computed: true,
+				Description: "The outageme_secret names the check uses ({{secret.NAME}} and auth), as the API worked them out."},
 		},
 		Blocks: map[string]schema.Block{
 			"auth": schema.SingleNestedBlock{
@@ -293,6 +343,7 @@ func (r *checkResource) body(ctx context.Context, m *checkModel, resp *diagHolde
 	}
 	r.typedBody(ctx, m, b, resp)
 	r.v06Body(ctx, m, b, resp)
+	r.v07Body(ctx, m, b, resp)
 	for k, v := range map[string]types.Bool{"keyword_absent": m.KeywordAbsent, "follow": m.Follow, "paused": m.Paused} {
 		putBool(b, k, v)
 	}
@@ -326,6 +377,7 @@ func (r *checkResource) fill(m *checkModel, c map[string]any) {
 	priorCron, priorAuth := m.Cron, m.Auth
 	priorEvent, priorSigning, priorToolCall, priorExpect := m.Event, m.Signing, m.ToolCall, m.Expect
 	priorQuery, priorVariables, priorAssert := m.Query, m.Variables, m.Assert
+	priorService := m.Service
 	m.ID = jStr(c, "check_id")
 	m.Type, m.Name, m.URL = jStr(c, "type"), jStr(c, "name"), jStr(c, "url")
 	m.Method, m.Body, m.Keyword = jStr(c, "method"), jStr(c, "body"), jStr(c, "keyword")
@@ -348,6 +400,9 @@ func (r *checkResource) fill(m *checkModel, c map[string]any) {
 		m.Cron = priorCron // "@daily" is stored as "0 0 * * *"
 	}
 	m.MaxTotalMs = jInt(c, "max_total_ms")
+	if fmt.Sprint(c["type"]) == "browser" {
+		m.MaxTotalMs = withDefault(m.MaxTotalMs, 0) // stored only when set
+	}
 	m.Steps = stepsNull()
 	if raw, ok := c["steps"].([]any); ok && len(raw) > 0 {
 		m.Steps = stepsValue{StringValue: types.StringValue(canonicalJSON(raw))}
@@ -383,6 +438,7 @@ func (r *checkResource) fill(m *checkModel, c map[string]any) {
 	m.Assert = jsonFromAPI(jsonAsserts, c["assert"], priorAssert)
 	m.OperationName, m.Operation = jStr(c, "operation_name"), jStr(c, "operation")
 	m.AllowMutation = typeBool(c, "allow_mutation", "graphql")
+	fillV07(m, c, priorService)
 }
 
 // v06Body adds the dns mode and graphql fields to an API body.

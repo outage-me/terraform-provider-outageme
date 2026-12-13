@@ -174,6 +174,56 @@ resource "outageme_check" "viewer" {
   depends_on = [outageme_domain_verification.acme]
 }
 
+# A gRPC health check (grpc.health.v1.Health/Check) on one service, with metadata.
+# Metadata names are lower case; the value may name a secret.
+resource "outageme_check" "orders_grpc" {
+  type    = "grpc"
+  host    = "grpc.acme.com"
+  service = "acme.orders.v1.Orders"
+  headers = {
+    "x-tenant"      = "probe"
+    "authorization" = "Bearer {{secret.${outageme_secret.api_token.name}}}"
+  }
+  max_ms     = 800
+  depends_on = [outageme_domain_verification.acme]
+}
+
+# A real-browser page-speed check with Core Web Vitals limits.
+resource "outageme_check" "home_speed" {
+  type       = "browser"
+  url        = "https://www.acme.com/"
+  viewport   = "mobile"
+  max_lcp_ms = 2500
+  max_cls    = 0.1
+  max_bytes  = 3000000
+  trend_pct  = 25
+  depends_on = [outageme_domain_verification.acme]
+}
+
+# A scripted browser journey: log in through Okta and open the invoices.
+resource "outageme_secret" "probe_password" {
+  name  = "PROBE_PASSWORD"
+  value = var.probe_password
+}
+
+resource "outageme_check" "login_journey" {
+  type         = "browser"
+  mode         = "transaction"
+  url          = "https://app.acme.com/login"
+  interval     = 30
+  max_total_ms = 20000
+  allow_hosts  = ["acme.okta.com"]
+  steps = jsonencode([
+    { action = "fill", selector = "#email", value = "probe@acme.com" },
+    { action = "fill", selector = "#password", value = "{{secret.${outageme_secret.probe_password.name}}}" },
+    { action = "press", key = "Enter", selector = "#password" },
+    { action = "wait_for", selector = "text=Dashboard" },
+    { action = "goto", url = "https://app.acme.com/invoices" },
+    { action = "expect_text", text = "Invoices", selector = "h1" },
+  ])
+  depends_on = [outageme_domain_verification.acme]
+}
+
 # A heartbeat: the nightly job calls ping_url; alert when it is 15 minutes late.
 resource "outageme_check" "backup" {
   type     = "heartbeat"
@@ -219,6 +269,11 @@ variable "stripe_webhook_secret" {
 }
 
 variable "anthropic_api_key" {
+  type      = string
+  sensitive = true
+}
+
+variable "probe_password" {
   type      = string
   sensitive = true
 }

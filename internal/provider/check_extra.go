@@ -151,7 +151,7 @@ func authProblems(a *authModel) []string {
 var onlyFor = map[string][]string{
 	"period": {"heartbeat"}, "cron": {"heartbeat"}, "tz": {"heartbeat"}, "grace": {"heartbeat"},
 	"max_run": {"heartbeat"}, "rotation": {"heartbeat"},
-	"steps": {"api"}, "max_total_ms": {"api"},
+	"steps": {"api", "browser"}, "max_total_ms": {"api", "browser"},
 	"auth":  {"http", "mcp", "graphql"},
 	"event": {"webhook"}, "signing": {"webhook"}, "reject_bad_signature": {"webhook"},
 	"expect_tools": {"mcp"}, "expect_protocol": {"mcp"}, "oauth_metadata": {"mcp"}, "tool_call": {"mcp"},
@@ -160,6 +160,10 @@ var onlyFor = map[string][]string{
 	"resolvers":   {"dns"}, "authoritative": {"dns"}, "dnssec": {"dns"}, "sig_warn_days": {"dns"},
 	"query": {"graphql"}, "variables": {"graphql"}, "operation_name": {"graphql"},
 	"allow_mutation": {"graphql"}, "assert": {"graphql"},
+	"tls": {"grpc"}, "service": {"grpc"}, "cert_warn_days": {"grpc"},
+	"mode": {"browser"}, "viewport": {"browser"}, "waterfall": {"browser"}, "allow_hosts": {"browser"},
+	"max_lcp_ms": {"browser"}, "max_load_ms": {"browser"}, "max_ttfb_ms": {"browser"}, "max_bytes": {"browser"},
+	"max_requests": {"browser"}, "max_cls": {"browser"}, "trend_pct": {"browser"},
 }
 
 // probedOnly: attributes a check type never takes (the API ignores them, so they would
@@ -176,6 +180,9 @@ var probedOnly = map[string][]string{
 		"banner", "record", "answer"},
 	"graphql": {"method", "body", "keyword", "keyword_absent", "follow", "host", "port", "banner", "record",
 		"answer"},
+	"grpc": {"url", "method", "body", "expect", "keyword", "keyword_absent", "follow", "banner", "record", "answer"},
+	"browser": {"method", "headers", "body", "expect", "keyword", "keyword_absent", "max_ms", "follow", "host",
+		"port", "banner", "record", "answer"},
 }
 
 func (m *checkModel) setInConfig() map[string]bool {
@@ -194,6 +201,10 @@ func (m *checkModel) setInConfig() map[string]bool {
 		"resolvers":   m.Resolvers, "authoritative": m.Authoritative, "dnssec": m.DNSSEC,
 		"sig_warn_days": m.SigWarnDays, "query": m.Query, "variables": m.Variables,
 		"operation_name": m.OperationName, "allow_mutation": m.AllowMutation, "assert": m.Assert,
+		"tls": m.TLS, "service": m.Service, "cert_warn_days": m.CertWarnDays,
+		"mode": m.Mode, "viewport": m.Viewport, "waterfall": m.Waterfall, "allow_hosts": m.AllowHosts,
+		"max_lcp_ms": m.MaxLCPMs, "max_load_ms": m.MaxLoadMs, "max_ttfb_ms": m.MaxTTFBMs, "max_bytes": m.MaxBytes,
+		"max_requests": m.MaxRequests, "max_cls": m.MaxCLS, "trend_pct": m.TrendPct,
 	} {
 		set[k] = !v.IsNull()
 	}
@@ -240,6 +251,10 @@ func configProblems(m *checkModel) []string {
 	case "api":
 		if !set["steps"] {
 			out = append(out, "an api check needs steps")
+		} else if !m.Steps.IsUnknown() {
+			if list, err := parseSteps(m.Steps.ValueString()); err == nil && isBrowserSteps(list) {
+				out = append(out, "steps: action is a browser step field (type = \"browser\"); an api step has url, method, headers…")
+			}
 		}
 	case "http":
 		out = append(out, authProblems(m.Auth)...)
@@ -264,6 +279,10 @@ func configProblems(m *checkModel) []string {
 		out = append(out, dnsProblems(m)...)
 	case "graphql":
 		out = append(out, graphqlProblems(m)...)
+	case "grpc":
+		out = append(out, grpcProblems(m)...)
+	case "browser":
+		out = append(out, browserProblems(m)...)
 	}
 	return out
 }

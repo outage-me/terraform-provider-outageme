@@ -16,7 +16,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
-// The steps of an api check (#302) are a JSON string (users write jsonencode([...])). The
+// The steps of an api check (#302) are a JSON string (users write jsonencode([...])); so are
+// a browser transaction's (#226, canonBrowserStep in check_v07.go: told apart by their
+// "action" keys, which api steps never have). The
 // API stores a cleaned copy: defaults filled in (method GET, headers {}, follow false…),
 // statuses sorted, and derived keys added (host, secret_refs, auth.token_host). Two values
 // are equal when their canonical forms are, so neither key order, whitespace nor those
@@ -95,8 +97,12 @@ func parseSteps(s string) ([]any, error) {
 		return nil, fmt.Errorf("steps must be JSON (use jsonencode([...])): %v", err)
 	}
 	list, ok := raw.([]any)
-	if !ok || len(list) == 0 || len(list) > maxSteps {
-		return nil, fmt.Errorf("steps is a list of 1 to %d step objects", maxSteps)
+	limit := maxSteps
+	if ok && isBrowserSteps(list) {
+		limit = maxBrowserSteps
+	}
+	if !ok || len(list) == 0 || len(list) > limit {
+		return nil, fmt.Errorf("steps is a list of 1 to %d step objects (api: 1 to %d, browser: 1 to %d)", limit, maxSteps, maxBrowserSteps)
 	}
 	for i, st := range list {
 		if _, ok := st.(map[string]any); !ok {
@@ -118,9 +124,14 @@ func canonicalSteps(s string) (string, error) {
 
 func canonicalJSON(list []any) string {
 	out := make([]any, 0, len(list))
+	browser := isBrowserSteps(list)
 	for _, st := range list {
 		m, _ := st.(map[string]any)
-		out = append(out, canonStep(m))
+		if browser {
+			out = append(out, canonBrowserStep(m))
+		} else {
+			out = append(out, canonStep(m))
+		}
 	}
 	b, _ := json.Marshal(out)
 	return string(b)

@@ -7,8 +7,9 @@ page_title: "outageme_check"
 See the README table and `examples/main.tf`; the schema descriptions are in `terraform providers schema -json`.
 
 `type` is `http` (default), `tcp`, `dns`, `api` (multi-step), `graphql` (a GraphQL
-operation), `webhook` (a signed test event to your receiver), `mcp` (an MCP server), `model`
-(an AI model API) or `heartbeat`; the newer ones have a section below. Attributes another type takes are refused at plan time.
+operation), `grpc` (a gRPC health check), `browser` (page speed or a scripted journey in a
+real browser), `webhook` (a signed test event to your receiver), `mcp` (an MCP server),
+`model` (an AI model API) or `heartbeat`; the newer ones have a section below. Attributes another type takes are refused at plan time.
 
 ## Locations
 
@@ -28,6 +29,11 @@ operation), `webhook` (a signed test event to your receiver), `mcp` (an MCP serv
 São Paulo and Oregon are opt-in: on an organization without a paid plan the API refuses
 them and `terraform apply` fails with that message. They start on the first check that
 selects them, so the first results there arrive about a minute after `apply`.
+
+Browser checks are the exception: v1 runs them from Virginia (`us-east-1`) only, which is
+also what leaving `locations` out gives. The provider leaves this to the API (any other
+location fails the apply with the API's message), so when more browser regions open no
+provider release is needed.
 
 ```hcl
 resource "outageme_check" "checkout" {
@@ -186,6 +192,129 @@ resource "outageme_check" "viewer" {
     kind   = "bearer"
     secret = outageme_secret.gql_token.name
   }
+  depends_on = [outageme_domain_verification.acme]
+}
+```
+
+## gRPC health checks (`type = "grpc"`)
+
+Team plan; `host` must be on a verified domain. Each run makes one call of the standard
+health-checking protocol, `grpc.health.v1.Health/Check`, the way a load balancer or a
+Kubernetes probe asks it, and is down on `NOT_SERVING` (or `UNKNOWN`), an unknown `service`
+(`SERVICE_UNKNOWN` or `NOT_FOUND`), a server without the health service (`UNIMPLEMENTED`),
+any other gRPC error, a server that doesn't speak HTTP/2 or gRPC, a non-200 status from a
+proxy in front, or a response slower than `max_ms`.
+
+| Attribute | |
+|---|---|
+| `host` | Required. The server's host name, in lower case. |
+| `tls` | `true` (default): TLS with ALPN `h2`. `false`: plaintext h2c with prior knowledge. |
+| `port` | Default 443, or 80 with `tls = false`. |
+| `service` | The service to ask about, e.g. `my.package.Orders` (printable ASCII, no spaces, at most 200). Left out: the whole server. |
+| `headers` | The call's metadata, up to 10. Names in lower case (gRPC metadata is; the API lower-cases them, so an upper-case name is refused at plan time rather than showing a diff). Not `grpc-*`, `te`, `content-type` or `user-agent` (gRPC sets them). Values may use `{{secret.NAME}}`. |
+| `cert_warn_days` | Warn this many days (0 to 365, default 30) before the certificate expires. 0 with `tls = false`; any other value is refused there. |
+| `max_ms`, `interval`, `timeout`, `locations` | As for http checks. |
+
+`url`, `method`, `body`, `expect`, `keyword`, `keyword_absent`, `follow`, `banner`,
+`record`, `answer` and `auth` are refused (put a token in metadata instead).
+`secret_refs` (read-only) lists the secrets the metadata names.
+
+```hcl
+resource "outageme_check" "orders_grpc" {
+  type    = "grpc"
+  host    = "grpc.acme.com"
+  service = "acme.orders.v1.Orders"
+  headers = {
+    "x-tenant"      = "probe"
+    "authorization" = "Bearer {{secret.${outageme_secret.grpc_token.name}}}"
+  }
+  max_ms     = 800
+  depends_on = [outageme_domain_verification.acme]
+}
+
+# an in-cluster server without TLS, on its own port
+resource "outageme_check" "inventory_grpc" {
+  type = "grpc"
+  host = "inventory.acme.com"
+  port = 50051
+  tls  = false
+}
+```
+
+## Browser checks (`type = "browser"`)
+
+Team plan; every host the browser visits must be on a verified domain. Each run loads `url`
+in a fresh headless Chromium. A failed attempt is retried at once in a fresh browser, and
+the check is down only when both fail (v1 runs from one location, see Locations above).
+
+`mode = "pagespeed"` (default) records time to first byte, load, Largest Contentful Paint,
+cumulative layout shift, page weight, request count and a waterfall of the slowest
+`waterfall` requests (1 to 20, default 10). Each limit has its own down reason; 0 or left
+out is off:
+
+| Attribute | Limit |
+|---|---|
+| `max_lcp_ms`, `max_load_ms`, `max_ttfb_ms` | milliseconds, at most 60000 |
+| `max_bytes` | page weight in bytes, at most 209715200 |
+| `max_requests` | at most 5000 |
+| `max_cls` | at most 10, up to 3 decimals |
+| `trend_pct` | 10 to 500: down when LCP (load when there is no LCP) is worse than its own 7-day median by more than this percentage. Page speed only. |
+
+`mode = "transaction"` loads `url`, then runs `steps`, a `jsonencode([...])` list of 1 to 25
+declarative steps (no JavaScript), within 60 seconds in all; `max_total_ms` (at most 60000,
+either mode) limits the whole run. Every step has `action`, and optionally `name` (at most 40 characters)
+and `timeout` (seconds, 1 to 30; default `timeout` of the check, 15):
+
+| action | Fields |
+|---|---|
+| `goto` | `url` (fixed, on a verified domain) |
+| `click` | `selector` |
+| `fill` | `selector`, `value` (may be `{{secret.NAME}}`; a secret is masked in the screenshot and scrubbed from the result) |
+| `press` | `key` (`Enter`, `Tab`, `ArrowDown`, `Control+a`…), optional `selector` |
+| `wait_for` | `selector` and `state` (`visible` default, `hidden`, `attached`, `detached`), or `ms` (1 to 10000) |
+| `expect_text` | `text` (at most 200), optional `selector` |
+| `expect_url` | `contains` |
+| `expect_visible` | `selector` |
+
+Selectors are Playwright selectors on the css, text, xpath, id, data-testid and role
+engines. A field the action doesn't use is refused at plan time (the API would drop it).
+`steps` is compared by meaning, like an api check's: key order, whitespace, the default
+`state` and the `host` and `secret_refs` the API adds never show as a diff.
+
+A navigation that leaves the check's hosts is blocked, unless the host is in `allow_hosts`
+(up to 5, lower case): another host on a verified domain, or a known identity provider
+(Auth0, Okta, Cognito, Microsoft, Google) for a login redirect. `viewport` is `desktop`
+(1366x900, default) or `mobile` (390x844). `interval` is 15 (default), 30 or 60 minutes.
+`hosts` and `secret_refs` (read-only) are what the API worked out from `url`, the steps and
+`allow_hosts`. `method`, `headers`, `body`, `expect`, `keyword`, `max_ms`, `follow`, `host`
+and `port` are refused.
+
+```hcl
+resource "outageme_check" "home_speed" {
+  type       = "browser"
+  url        = "https://www.acme.com/"
+  viewport   = "mobile"
+  max_lcp_ms = 2500
+  max_cls    = 0.1
+  trend_pct  = 25
+  depends_on = [outageme_domain_verification.acme]
+}
+
+resource "outageme_check" "login_journey" {
+  type         = "browser"
+  mode         = "transaction"
+  url          = "https://app.acme.com/login"
+  interval     = 30
+  max_total_ms = 20000
+  allow_hosts  = ["acme.okta.com"]
+  steps = jsonencode([
+    { action = "fill", selector = "#email", value = "probe@acme.com" },
+    { action = "fill", selector = "#password", value = "{{secret.${outageme_secret.probe_password.name}}}" },
+    { action = "press", key = "Enter", selector = "#password" },
+    { action = "wait_for", selector = "text=Dashboard" },
+    { action = "goto", url = "https://app.acme.com/invoices" },
+    { action = "expect_text", text = "Invoices", selector = "h1" },
+  ])
   depends_on = [outageme_domain_verification.acme]
 }
 ```
@@ -367,5 +496,5 @@ output "claude_calls_per_month" {
 
 `terraform import outageme_check.x <check_id>`. An imported check reads back the API's own
 spelling (lower-case `algo`, sorted `expect`, `assert` with `source = "json"`, a graphql
-`query` without a heredoc's final newline…), so the first
+`query` without a heredoc's final newline, a grpc `service` without surrounding spaces…), so the first
 plan after an import may show one in-place update that changes nothing on the API.
