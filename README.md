@@ -73,7 +73,9 @@ Published from the public repository `outage-me/terraform-provider-outageme`
 (created 2026-10-26 under marcioyoshida, moved to the outage-me org 2026-11-21; GitHub redirects the old URL). Copy this folder there and push a `vX.Y.Z` tag. Its
 `.github/workflows/release.yml` runs GoReleaser and signs the checksums with the release
 key (secrets `GPG_PRIVATE_KEY` and `PASSPHRASE`; public half in `signing-key.asc`,
-fingerprint 9C2648181D863D9B8F7503FEA7F1D3C0A1D0CA16). Latest release: v0.7.0 (2026-12-13):
+fingerprint 9C2648181D863D9B8F7503FEA7F1D3C0A1D0CA16). Latest release: v0.7.1 (2026-12-15), docs only:
+browser checks run from 1 to 3 `locations` (cross-location vote, limits apply in every
+location); no schema change. v0.7.0 (2026-12-13):
 `outageme_check` types `grpc` (#305: `host`, `port`, `tls`, `service`, metadata `headers`,
 `cert_warn_days`, `max_ms`) and `browser` (#226/#227: `mode` pagespeed|transaction, `url`,
 `steps`, `viewport`, `waterfall`, `allow_hosts`, `max_lcp_ms`, `max_load_ms`, `max_ttfb_ms`,

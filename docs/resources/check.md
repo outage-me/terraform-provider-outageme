@@ -30,10 +30,12 @@ São Paulo and Oregon are opt-in: on an organization without a paid plan the API
 them and `terraform apply` fails with that message. They start on the first check that
 selects them, so the first results there arrive about a minute after `apply`.
 
-Browser checks are the exception: v1 runs them from Virginia (`us-east-1`) only, which is
-also what leaving `locations` out gives. The provider leaves this to the API (any other
-location fails the apply with the API's message), so when more browser regions open no
-provider release is needed.
+Browser checks are the exception: they run from 1 to 3 of these locations, and leaving
+`locations` out gives Virginia (`us-east-1`) only. Each location runs the browser every
+interval, so 3 locations cost 3 times one. São Paulo and Oregon are opt-in as above. The
+API keeps your order and enforces the limits (a fourth location fails the apply with its
+message). List each location once: the API drops duplicates, so a repeated entry would
+show as a change on every plan.
 
 ```hcl
 resource "outageme_check" "checkout" {
@@ -245,7 +247,13 @@ resource "outageme_check" "inventory_grpc" {
 
 Team plan; every host the browser visits must be on a verified domain. Each run loads `url`
 in a fresh headless Chromium. A failed attempt is retried at once in a fresh browser, and
-the check is down only when both fail (v1 runs from one location, see Locations above).
+the check is down only when both fail. With 2 or 3 `locations` the re-run is replaced by
+the usual cross-location vote: the check is down when 2 locations fail in the same cycle.
+
+The limits (`max_ttfb_ms`, `max_lcp_ms`, `max_load_ms`, `max_bytes`, `max_requests`, `max_cls`) apply in every location.
+A far location (Singapore, Mumbai, São Paulo) loads a US-hosted page more slowly, so set the
+limits for the slowest location you pick. `trend_pct` compares each location with its own
+7-day median. Screenshots of failed runs are kept per location for 30 days.
 
 `mode = "pagespeed"` (default) records time to first byte, load, Largest Contentful Paint,
 cumulative layout shift, page weight, request count and a waterfall of the slowest

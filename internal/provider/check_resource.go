@@ -168,7 +168,7 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"interval": intC("Minutes between checks: 1, 5 (default) or 15. webhook: 15 only. mcp on an unverified domain: 15. model: 5 or 15 (default). browser: 15 (default), 30 or 60."),
 			"timeout":  intC("Seconds, 1-30 (default 10; browser: per action, default 15)."),
 			"locations": schema.ListAttribute{ElementType: types.StringType, Optional: true, Computed: true,
-				Description: "At least 3 of us-east-1, eu-west-2, eu-central-1, ap-south-1, ap-southeast-1, plus sa-east-1 and us-west-2 on paid plans. browser checks: where the browser runs; v1 allows only us-east-1 (Virginia), which is also what leaving it out gives (the API decides, so new browser regions need no provider release)."},
+				Description: "At least 3 of us-east-1, eu-west-2, eu-central-1, ap-south-1, ap-southeast-1, plus sa-east-1 and us-west-2 on paid plans. browser checks: 1 to 3 of the same locations, each running the browser every interval; leaving it out gives us-east-1 (Virginia) only. Limits apply in every location."},
 			"tags":         strList("Short labels, for maintenance windows and filters."),
 			"deps":         strList("outage.me provider names this endpoint depends on (shown on incidents)."),
 			"paused":       boolC("Pause the check (closes an open incident quietly)."),
